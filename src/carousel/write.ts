@@ -3,7 +3,7 @@ import type { ChannelInsights } from "../analyze.js";
 import { answerText, claudeClient, DEFAULT_CLAUDE_MODEL, FALLBACK_BETA, fallbackFor, type ClaudeOptions } from "../claude.js";
 import { CHANNEL_SPECS } from "../channels.js";
 import type { Asset, Channel, ContentBrief, PublishedPost } from "../domain.js";
-import { viewableImages } from "../generate.js";
+import { brandSection, viewableImages, type BrandBrief } from "../generate.js";
 import type { Slide } from "./render.js";
 
 export interface CarouselInput {
@@ -19,6 +19,8 @@ export interface CarouselInput {
   keyword?: string;
   playbook?: string;
   trends?: string;
+  /** The brand the carousel is for. Absent for your own accounts. */
+  brand?: BrandBrief;
 }
 
 export interface WrittenCarousel {
@@ -129,6 +131,7 @@ export function buildPrompt(input: CarouselInput): string {
   const learned = channels.map((c) => insights[c]).filter(Boolean);
   return [
     `## Brief\nIdea: ${brief.idea}\nAngle: ${brief.angle ?? "-"}\nGoal: ${brief.goal ?? "-"}`,
+    brandSection(input.brand),
     input.playbook ? `## Playbook (what has been learned about what works)\n${input.playbook}` : "",
     input.trends ? `## Trends right now\n${input.trends}` : "",
     `## Format\nExactly ${input.slideCount} pages. ${input.keyword ? `Closing page keyword: ${input.keyword.toUpperCase()}.` : "No comment keyword: end with a follow or save prompt."}`,

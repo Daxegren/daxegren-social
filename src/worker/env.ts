@@ -7,7 +7,7 @@ import { InstagramAdapter } from "../adapters/instagram.js";
 import { LinkedInAdapter } from "../adapters/linkedin.js";
 import { SupabaseStorage } from "../adapters/supabase-storage.js";
 import type { ChannelAdapter, FetchLike } from "../adapters/types.js";
-import { CHANNELS, type Channel } from "../domain.js";
+import { CHANNELS, type BrandProfile, type Channel } from "../domain.js";
 import { ContentEngine } from "../engine.js";
 import { brandFromEnv } from "../carousel/build.js";
 import { ClaudeCarouselWriter } from "../carousel/write.js";
@@ -52,6 +52,18 @@ export function memoChannels(env: Env): Channel[] | undefined {
   if (names.length === 0) return undefined;
   for (const n of names) if (!(CHANNELS as readonly string[]).includes(n)) throw new Error(`MEMO_CHANNELS: unknown channel "${n}"`);
   return names as Channel[];
+}
+
+/** The publishing adapters of an extra brand: one Buffer channel per entry of its profile, through your Buffer account. */
+export function brandAdapters(env: Env, fetchFn?: FetchLike): (brand: BrandProfile) => Partial<Record<Channel, ChannelAdapter>> {
+  return (brand) => {
+    const out: Partial<Record<Channel, ChannelAdapter>> = {};
+    if (!env.BUFFER_API_KEY) return out;
+    for (const [channel, channelId] of Object.entries(brand.bufferChannels)) {
+      if ((CHANNELS as readonly string[]).includes(channel) && channelId) out[channel as Channel] = new BufferAdapter({ apiKey: env.BUFFER_API_KEY, channelId, channel: channel as Channel, fetch: fetchFn });
+    }
+    return out;
+  };
 }
 
 export interface Wiring {
@@ -131,6 +143,7 @@ export function buildEngine(env: Env, store: Store, opts: { fetch?: FetchLike; n
       memoPlanner: env.ANTHROPIC_API_KEY ? new ClaudeMemoPlanner({ apiKey: env.ANTHROPIC_API_KEY, model: env.CLAUDE_MODEL, fetch: opts.fetch }) : undefined,
       memoChannels: memoChannels(env),
       memoMaxIdeas: env.MEMO_MAX_IDEAS ? Number(env.MEMO_MAX_IDEAS) : undefined,
+      brandAdapters: brandAdapters(env, opts.fetch),
       reelRenderer: env.MEMO_REELS === "false" ? undefined : new FfmpegReelRenderer(),
       reelMaxSeconds: reelSeconds,
       memoAudio: drive

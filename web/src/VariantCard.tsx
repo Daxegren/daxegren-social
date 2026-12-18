@@ -5,13 +5,15 @@ import { CHANNEL_LABELS, nextFullHour, toLocalInputValue } from "./format";
 
 interface Props {
   variant: PostVariant;
+  /** Set for drafts of an extra brand, so you can tell which account a draft is for. */
+  brandName?: string;
   assets: Asset[];
   busy: boolean;
   onApprove: (text: string, scheduledAt: Date) => void;
   onReject: () => void;
 }
 
-export function VariantCard({ variant, assets, busy, onApprove, onReject }: Props) {
+export function VariantCard({ variant, brandName, assets, busy, onApprove, onReject }: Props) {
   const [text, setText] = useState(variant.text);
   const [when, setWhen] = useState(() => toLocalInputValue(variant.scheduledAt ? new Date(variant.scheduledAt) : nextFullHour(new Date())));
 
@@ -25,7 +27,10 @@ export function VariantCard({ variant, assets, busy, onApprove, onReject }: Prop
   return (
     <article className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm" aria-label={`Utkast för ${label}`}>
       <header className="mb-3 flex items-center justify-between">
-        <span className="rounded bg-slate-900 px-2 py-0.5 text-xs font-medium text-white">{label}</span>
+        <span className="flex items-center gap-2">
+          <span className="rounded bg-slate-900 px-2 py-0.5 text-xs font-medium text-white">{label}</span>
+          {brandName && <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">{brandName}</span>}
+        </span>
         <span className={`text-xs tabular-nums ${text.length > spec.maxText ? "font-semibold text-red-600" : "text-slate-500"}`}>
           {text.length} / {spec.maxText}
         </span>

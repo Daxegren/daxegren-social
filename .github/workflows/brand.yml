@@ -1,0 +1,45 @@
+name: Create or change a brand
+# A brand is an extra account (for example an anonymous niche page) with its own niche, look, channels and rules.
+# Fill in the form under Actions -> "Create or change a brand" -> Run workflow. Running it again with the same short name
+# changes only the fields you fill in. (To empty a field, use the command line: brand set <slug> --niche "".)
+on:
+  workflow_dispatch:
+    inputs:
+      slug: { description: "Short name: lower-case letters, digits and hyphens, e.g. mittkonto", required: true }
+      name: { description: "Name (required when creating)", required: false }
+      niche: { description: "One line about what the brand is for", required: false }
+      language: { description: "Language of the posts: sv or en", required: false }
+      handle: { description: "Printed on carousel pages, e.g. @mittkonto", required: false }
+      accent: { description: "Accent colour, e.g. #4F8CFF", required: false }
+      theme: { description: "dark or light", required: false }
+      buffer: { description: "Buffer channels, e.g. instagram=<id> (run List Buffer channels for the ids)", required: false }
+      playbook: { description: "The rules every post of the brand follows", required: false }
+concurrency:
+  group: social-worker
+  cancel-in-progress: false
+jobs:
+  brand:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      # Inputs go through env vars, never interpolated into the shell command.
+      - run: >
+          node dist/worker/main.js brand set "$SLUG"
+          ${NAME:+--name "$NAME"} ${NICHE:+--niche "$NICHE"} ${LANGUAGE:+--language "$LANGUAGE"} ${HANDLE:+--handle "$HANDLE"}
+          ${ACCENT:+--accent "$ACCENT"} ${THEME:+--theme "$THEME"} ${BUFFER:+--buffer "$BUFFER"} ${PLAYBOOK:+--playbook "$PLAYBOOK"}
+        env:
+          SLUG: ${{ inputs.slug }}
+          NAME: ${{ inputs.name }}
+          NICHE: ${{ inputs.niche }}
+          LANGUAGE: ${{ inputs.language }}
+          HANDLE: ${{ inputs.handle }}
+          ACCENT: ${{ inputs.accent }}
+          THEME: ${{ inputs.theme }}
+          BUFFER: ${{ inputs.buffer }}
+          PLAYBOOK: ${{ inputs.playbook }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { FetchLike } from "../adapters/types.js";
+import type { Channel } from "../domain.js";
 import { PostgresStore, type SqlClient } from "../postgres-store.js";
 import { DEFAULT_MONTHLY_CAP_USD, monthStartIso } from "../media.js";
 import Anthropic from "@anthropic-ai/sdk";
@@ -186,23 +187,47 @@ export async function runDoctor(deps: DoctorDeps): Promise<Check[]> {
     return ok("instagram", `token works; account ${body.username ?? env.INSTAGRAM_USER_ID}`);
   });
 
+  const brands = await (async () => {
+    try {
+      return await new PostgresStore(sql).listBrands();
+    } catch {
+      return []; // the table does not exist until migration 0010 has run; `database` reports that
+    }
+  })();
+
+  await run("brands", async () => {
+    if (brands.length === 0) return skip("brands", "no extra brands (only your own accounts)");
+    const out: Check[] = [];
+    for (const b of brands) {
+      const channels = Object.keys(b.bufferChannels);
+      if (channels.length === 0) out.push(warn(`brand ${b.slug}`, "has no channels, so nothing can be published for it. Add them: brand set <slug> --buffer instagram=<id>"));
+      else if (!env.BUFFER_API_KEY) out.push(fail(`brand ${b.slug}`, "has channels but BUFFER_API_KEY is not set, so it cannot publish"));
+      else out.push(ok(`brand ${b.slug}`, `${b.name}: ${channels.join(", ")}${b.language ? `, ${b.language}` : ""}`));
+    }
+    return out;
+  });
+
   await run("buffer", async () => {
     if (!env.BUFFER_API_KEY) return skip("buffer", "BUFFER_API_KEY not set (optional: Buffer can publish and report results for your channels)");
     const wanted = parseBufferChannels(env);
     const account = await loadBufferAccount({ apiKey: env.BUFFER_API_KEY, fetch: f });
     const all = account.organizations.flatMap((o) => o.channels);
     const out: Check[] = [ok("buffer", `key works; ${account.organizations.length} organization(s), ${all.length} channel(s)`)];
-    if (wanted.length === 0) {
+    if (wanted.length === 0 && brands.every((b) => Object.keys(b.bufferChannels).length === 0)) {
       return [...out, warn("buffer channels", "BUFFER_CHANNELS is not set, so Buffer is not used for publishing. Run buffer-channels to see ids")];
     }
-    for (const [channel, id] of wanted) {
+    const wantedAll: Array<[string, string, string]> = [
+      ...wanted.map(([channel, id]) => [channel, id, ""] as [string, string, string]),
+      ...brands.flatMap((b) => Object.entries(b.bufferChannels).map(([channel, id]) => [channel, id as string, `${b.slug} `] as [string, string, string])),
+    ];
+    for (const [channel, id, who] of wantedAll) {
       const found = all.find((c) => c.id === id);
-      const name = `buffer ${channel}`;
+      const name = `buffer ${who}${channel}`;
       if (!found) out.push(fail(name, `channel id ${id} is not in your Buffer account. Run buffer-channels`));
-      else if (found.service !== bufferService(channel)) out.push(fail(name, `that id is a ${found.service} channel, not ${channel}`));
+      else if (found.service !== bufferService(channel as Channel)) out.push(fail(name, `that id is a ${found.service} channel, not ${channel}`));
       else if (found.isDisconnected) out.push(fail(name, `${found.displayName ?? found.name ?? id} is disconnected in Buffer: reconnect it there`));
       else if (found.isLocked) out.push(fail(name, `${found.displayName ?? found.name ?? id} is locked (over the plan's channel limit)`));
-      else out.push(ok(name, `posts go to ${found.displayName ?? found.name ?? id} through Buffer${directCredentials(env, channel) ? " (replaces the direct credentials you also set)" : ""}`));
+      else out.push(ok(name, `posts go to ${found.displayName ?? found.name ?? id} through Buffer${!who && directCredentials(env, channel) ? " (replaces the direct credentials you also set)" : ""}`));
     }
     return out;
   });

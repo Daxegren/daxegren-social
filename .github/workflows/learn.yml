@@ -27,18 +27,5 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm run build
-      - if: ${{ env.INSTAGRAM_USER_ID != '' }}
-        run: |
-          node dist/worker/main.js ingest instagram
-          node dist/worker/main.js refresh-metrics instagram
-      - if: ${{ env.FACEBOOK_PAGE_ID != '' }}
-        run: |
-          node dist/worker/main.js ingest facebook
-          node dist/worker/main.js refresh-metrics facebook
-      - if: ${{ env.BUFFER_API_KEY != '' }}
-        run: |
-          for pair in $(echo "$BUFFER_CHANNELS" | tr ',' ' '); do
-            channel="${pair%%=*}"
-            node dist/worker/main.js ingest "$channel"
-            node dist/worker/main.js refresh-metrics "$channel"
-          done
+      # Reads what is live and refreshes results for your own accounts and for every brand. One channel failing never stops the rest.
+      - run: node dist/worker/main.js learn

@@ -1,11 +1,13 @@
 import { readFileSync, statSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { CHANNELS, type Channel } from "../domain.js";
+import { BRAND_SLUG, CHANNELS, type BrandProfile, type Channel } from "../domain.js";
 import { IMAGE_ASPECTS, type ImageAspect } from "../media.js";
 import type { FetchLike } from "../adapters/types.js";
 import { PostgresStore, type SqlClient } from "../postgres-store.js";
 import { formatReport, runDoctor } from "./doctor.js";
 import { buildDrive, buildEngine, buildStorage, type Env } from "./env.js";
+import { parseAccent } from "../carousel/render.js";
+import type { Store } from "../store.js";
 import { describeDriveSync, syncDrive } from "../drive-sync.js";
 import { describeMemoSync, syncMemos } from "../memo-sync.js";
 import { brandFromEnv, buildCarousel } from "../carousel/build.js";
@@ -38,6 +40,12 @@ export const USAGE = `usage: social <command>
            [--name <label>]
   memo-sync                                 pick up new voice memos from your Drive folder and draft ideas from them
            [--max <n>]
+  brand set <slug> --name "<name>"          create or change a brand (an extra account with its own niche, look and channels)
+           [--niche <text>] [--language sv|en] [--handle @x] [--accent #rrggbb] [--theme dark|light]
+           [--buffer instagram=<id>,linkedin=<id>] [--playbook "<rules>"]
+  brand list                                list the brands
+  learn                                     read what is live and refresh results, for your own accounts and every brand
+  (generate, carousel, memo, ingest and refresh-metrics take --brand <slug>; without it they work on your own accounts)
   add-asset <image|video> <https-url>       register a photo or video you made yourself; prints its id
   media video "<prompt>"                    generate a video (costs money; capped per month)
            [--source <https image url>] [--model <id>] [--async]
@@ -88,6 +96,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
       preview: { type: "string" },
       text: { type: "string" },
       name: { type: "string" },
+      brand: { type: "string" },
+      niche: { type: "string" },
+      handle: { type: "string" },
+      accent: { type: "string" },
+      theme: { type: "string" },
+      language: { type: "string" },
+      buffer: { type: "string" },
+      playbook: { type: "string" },
     },
   });
   const [command, ...rest] = positionals;
@@ -122,7 +138,27 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
     return `${built.images.length} pages and ${built.captions.length} caption(s) written to ${values.preview}`;
   }
 
-  const { engine, configuredChannels, notifier } = buildEngine(deps.env, new PostgresStore(deps.sql), { fetch: deps.fetch, now: deps.now, sleep: deps.sleep });
+  const store = new PostgresStore(deps.sql);
+
+  if (command === "brand") {
+    const [action, slug] = rest;
+    if (action === "list") {
+      const brands = await store.listBrands();
+      if (brands.length === 0) return "no brands yet (your own accounts are the default). Create one: brand set <slug> --name \"<name>\"";
+      return brands.map((b) => `${b.slug}\t${b.name}\t${Object.keys(b.bufferChannels).sort().join(",") || "no channels"}\t${b.language ?? "-"}`).join("\n");
+    }
+    if (action !== "set" || !slug) throw new Error('usage: brand set <slug> --name "<name>" [...]  |  brand list');
+    return setBrand(store, slug, values);
+  }
+
+  const brandIdOf = async (): Promise<string | undefined> => {
+    if (!values.brand) return undefined;
+    const brand = await store.getBrand(values.brand);
+    if (!brand) throw new Error(`unknown brand "${values.brand}". Create it: brand set ${values.brand} --name "<name>"`);
+    return brand.id;
+  };
+
+  const { engine, configuredChannels, notifier } = buildEngine(deps.env, store, { fetch: deps.fetch, now: deps.now, sleep: deps.sleep });
 
   switch (command) {
     case "notify-test": {
@@ -134,11 +170,35 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
       return JSON.stringify(await engine.tick());
     case "ingest": {
       const channel = channelArg(rest[0]);
-      return `ingested ${await engine.ingest(channel)} posts from ${channel}`;
+      return `ingested ${await engine.ingest(channel, undefined, await brandIdOf())} posts from ${channel}`;
     }
     case "refresh-metrics": {
       const channel = channelArg(rest[0]);
-      return `updated metrics on ${await engine.refreshMetrics(channel)} posts on ${channel}`;
+      return `updated metrics on ${await engine.refreshMetrics(channel, await brandIdOf())} posts on ${channel}`;
+    }
+    case "learn": {
+      // Own accounts first, then every brand. One channel failing (not connected, not supported) never stops the rest.
+      const targets: Array<{ label: string; brandId?: string; channels: Channel[] }> = [{ label: "own accounts", channels: configuredChannels }];
+      for (const b of await store.listBrands()) targets.push({ label: b.slug, brandId: b.id, channels: Object.keys(b.bufferChannels).filter((c): c is Channel => (CHANNELS as readonly string[]).includes(c)) });
+      const lines: string[] = [];
+      let tried = 0;
+      let failed = 0;
+      for (const t of targets) {
+        for (const channel of t.channels) {
+          tried++;
+          try {
+            const read = await engine.ingest(channel, undefined, t.brandId);
+            const measured = await engine.refreshMetrics(channel, t.brandId);
+            lines.push(`${t.label} ${channel}: ${read} read, ${measured} measured`);
+          } catch (err) {
+            failed++;
+            lines.push(`${t.label} ${channel}: ${(err as Error).message}`);
+          }
+        }
+      }
+      if (tried === 0) return "nothing to read: no channels are configured";
+      if (failed === tried) throw new Error(lines.join("\n"));
+      return lines.join("\n");
     }
     case "import": {
       const channel = channelArg(rest[0]);
@@ -168,7 +228,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
       if (!drive) throw new Error("GOOGLE_SERVICE_ACCOUNT_JSON and DRIVE_FOLDER_ID must be set (see docs/MEMOS.md)");
       const maxNew = values.max ? Number(values.max) : undefined;
       if (maxNew !== undefined && !(maxNew > 0)) throw new Error("--max must be a positive number");
-      const result = await syncMemos({ drive, store: new PostgresStore(deps.sql), engine, maxNew });
+      const result = await syncMemos({ drive, store, engine, maxNew, brandId: await brandIdOf() });
       const text = describeMemoSync(result);
       if (result.failed.length && result.transcribed.length === 0 && result.planned === 0) throw new Error(text);
       return text;
@@ -176,14 +236,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
     case "memo": {
       const label = values.name;
       const memo = values.text
-        ? await engine.addMemoFromText({ name: label ?? "Text", transcript: values.text })
+        ? await engine.addMemoFromText({ name: label ?? "Text", transcript: values.text, brandId: await brandIdOf() })
         : await (async () => {
             const file = rest[0];
             if (!file) throw new Error('usage: memo <audio-file>  or  memo --text "<what you said>"');
             if (statSync(file).size > MAX_AUDIO_BYTES) throw new Error(`the file is larger than ${MAX_AUDIO_BYTES / 1024 / 1024} MB (about 25 minutes); split it`);
             const mimeType = audioMime("", file);
             if (!mimeType) throw new Error("unsupported audio format; use m4a, mp3, wav, aac, ogg, flac or webm");
-            return engine.addMemoFromAudio({ name: label ?? basename(file), bytes: new Uint8Array(readFileSync(file)), mimeType });
+            return engine.addMemoFromAudio({ name: label ?? basename(file), bytes: new Uint8Array(readFileSync(file)), mimeType, brandId: await brandIdOf() });
           })();
       if (memo.status === "failed") throw new Error(`memo failed: ${memo.error}`);
       const done = await engine.processMemos();
@@ -195,10 +255,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
     case "carousel": {
       const idea = rest[0];
       if (!idea) throw new Error('carousel needs an idea: social carousel "<idea>" --channels linkedin,instagram');
-      const channels = (values.channels ?? configuredChannels.join(",")).split(",").filter(Boolean).map(channelArg);
+      const brandId = await brandIdOf();
+      const channels = (values.channels ?? (await channelsFor(store, brandId, configuredChannels)).join(",")).split(",").filter(Boolean).map(channelArg);
       if (channels.length === 0) throw new Error("no channels given and none configured");
       const assetIds = (values.assets ?? "").split(",").filter(Boolean);
-      const brief = await engine.createBrief({ idea, assetIds, format: "carousel", ctaKeyword: values.keyword });
+      const brief = await engine.createBrief({ idea, assetIds, format: "carousel", ctaKeyword: values.keyword, brandId });
       const drafts = await engine.createCarousel(brief.id, channels, { slideCount: slidesArg(values.slides), keyword: values.keyword });
       return drafts.map((d) => `${d.channel}\t${d.status}\t${d.id}\t${d.assetIds.length} pages`).join("\n");
     }
@@ -226,14 +287,76 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
     case "generate": {
       const idea = rest[0];
       if (!idea) throw new Error('generate needs an idea: social generate "<idea>" --channels linkedin,instagram');
-      const channels = (values.channels ?? configuredChannels.join(",")).split(",").filter(Boolean).map(channelArg);
+      const brandId = await brandIdOf();
+      const channels = (values.channels ?? (await channelsFor(store, brandId, configuredChannels)).join(",")).split(",").filter(Boolean).map(channelArg);
       if (channels.length === 0) throw new Error("no channels given and none configured");
       const assetIds = (values.assets ?? "").split(",").filter(Boolean);
-      const brief = await engine.createBrief({ idea, angle: values.angle, goal: values.goal, assetIds });
+      const brief = await engine.createBrief({ idea, angle: values.angle, goal: values.goal, assetIds, brandId });
       const drafts = await engine.proposeVariants(brief.id, channels);
       return drafts.map((d) => `${d.channel}\t${d.status}\t${d.id}`).join("\n") || "generator returned no variants";
     }
     default:
       throw new Error(`unknown command "${command ?? ""}"\n\n${USAGE}`);
   }
+}
+
+/** The channels a command works on when none are given: the brand's own, or the ones configured for your accounts. */
+async function channelsFor(store: Store, brandId: string | undefined, own: Channel[]): Promise<Channel[]> {
+  if (!brandId) return own;
+  const brand = await store.getBrand(brandId);
+  return Object.keys(brand?.bufferChannels ?? {}).filter((c): c is Channel => (CHANNELS as readonly string[]).includes(c));
+}
+
+type BrandFlags = { name?: string; niche?: string; handle?: string; accent?: string; theme?: string; language?: string; buffer?: string; playbook?: string };
+
+/** Creates a brand, or changes the fields given on an existing one. A field set to an empty value is cleared. */
+async function setBrand(store: Store, slug: string, flags: BrandFlags): Promise<string> {
+  if (!BRAND_SLUG.test(slug)) throw new Error(`the short name "${slug}" must be lower-case letters, digits and hyphens (at most 31 characters)`);
+  const existing = await store.getBrand(slug);
+  const name = flags.name ?? existing?.name;
+  if (!name?.trim()) throw new Error('a new brand needs --name "<name>"');
+  const text = (value: string | undefined, current: string | undefined, max: number, label: string) => {
+    if (value === undefined) return current;
+    if (value.length > max) throw new Error(`${label} is longer than ${max} characters`);
+    return value.trim() === "" ? undefined : value.trim();
+  };
+  let accent = existing?.accent;
+  if (flags.accent !== undefined) {
+    if (flags.accent.trim() === "") accent = undefined;
+    else if (!(accent = parseAccent(flags.accent))) throw new Error(`--accent must look like #4F8CFF, got "${flags.accent}"`);
+  }
+  let theme = existing?.theme;
+  if (flags.theme !== undefined) {
+    if (flags.theme !== "" && flags.theme !== "dark" && flags.theme !== "light") throw new Error("--theme must be dark or light");
+    theme = flags.theme === "" ? undefined : flags.theme;
+  }
+  let bufferChannels: BrandProfile["bufferChannels"] = { ...(existing?.bufferChannels ?? {}) };
+  if (flags.buffer !== undefined) {
+    if (flags.buffer.trim() === "" || flags.buffer.trim() === "none") bufferChannels = {};
+    else {
+      for (const part of flags.buffer.split(",").map((s) => s.trim()).filter(Boolean)) {
+        const [channel, id, ...more] = part.split("=").map((s) => s.trim());
+        if (!channel || !id || more.length || !(CHANNELS as readonly string[]).includes(channel)) throw new Error(`--buffer: expected channel=id (channels: ${CHANNELS.join(", ")}), got "${part}"`);
+        if (!/^[A-Za-z0-9_-]{4,64}$/.test(id)) throw new Error(`--buffer: "${id}" does not look like a Buffer channel id (run buffer-channels)`);
+        bufferChannels[channel as Channel] = id;
+      }
+    }
+  }
+  const language = text(flags.language, existing?.language, 20, "--language");
+  if (language && !/^[A-Za-z]{2,8}(-[A-Za-z]{2,4})?$/.test(language)) throw new Error('--language must be a language code such as "sv" or "en"');
+  const brand: BrandProfile = {
+    id: existing?.id ?? crypto.randomUUID(),
+    slug,
+    name: name.trim().slice(0, 80),
+    niche: text(flags.niche, existing?.niche, 300, "--niche"),
+    playbook: text(flags.playbook, existing?.playbook, 12000, "--playbook"),
+    handle: text(flags.handle, existing?.handle, 60, "--handle"),
+    accent,
+    theme,
+    language,
+    bufferChannels,
+    createdAt: existing?.createdAt ?? new Date().toISOString(),
+  };
+  await store.putBrand(brand);
+  return `${existing ? "updated" : "created"} brand ${slug} ("${brand.name}"): ${Object.keys(bufferChannels).sort().join(", ") || "no channels yet (add them with --buffer instagram=<id>)"}`;
 }

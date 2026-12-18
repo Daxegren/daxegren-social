@@ -2,6 +2,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { answerText, claudeClient, DEFAULT_CLAUDE_MODEL, FALLBACK_BETA, fallbackFor, type ClaudeOptions } from "./claude.js";
 import type { Channel, PublishedPost, TranscriptSegment } from "./domain.js";
 import { CHANNEL_LABELS } from "./channels.js";
+import { brandSection, type BrandBrief } from "./generate.js";
 
 export interface MemoIdea {
   /** Short working title, only for the owner. */
@@ -29,6 +30,8 @@ export interface MemoPlanInput {
   /** The transcript split into timed segments. With `allowReels`, the planner may pick a stretch of them for a Reel. */
   segments?: TranscriptSegment[];
   allowReels?: boolean;
+  /** The brand the ideas are for. Absent for your own accounts. */
+  brand?: BrandBrief;
   /** Longest Reel in seconds. */
   maxReelSeconds?: number;
 }
@@ -149,6 +152,7 @@ export function buildPrompt(input: MemoPlanInput): string {
     timed
       ? `## Memo transcript, as numbered segments with the time each begins\n<transcript>\n${input.segments!.map((s, i) => `[${i + 1}] ${clock(s.start)} ${s.text}`).join("\n")}\n</transcript>`
       : `## Memo transcript\n<transcript>\n${input.transcript}\n</transcript>`,
+    brandSection(input.brand),
     `## What to return\nAt most ${input.maxIdeas} ideas.${timed ? ` A reel may last at most ${input.maxReelSeconds ?? 60} seconds.` : ""} They will be published on: ${input.channels.map((c) => CHANNEL_LABELS[c]).join(", ")}.`,
     `## Example posts in the creator's voice (for language and tone only)\n${input.examples.map((p) => `[${p.channel}] ${p.text}`).join("\n---\n") || "(none yet)"}`,
   ].join("\n\n");

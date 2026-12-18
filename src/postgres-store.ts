@@ -1,5 +1,6 @@
 import type {
   Asset,
+  BrandProfile,
   AssetKind,
   BriefStatus,
   Channel,
@@ -46,6 +47,7 @@ function toPost(r: Row): PublishedPost {
     publishedAt: iso(r.published_at)!,
     metrics: opt(r.metrics) as Metrics | undefined,
     variantId: opt(r.variant_id),
+    brandId: opt(r.brand_id),
   };
 }
 
@@ -59,11 +61,28 @@ function toBrief(r: Row): ContentBrief {
     assetIds: r.asset_ids,
     channels: opt(r.channels),
     memoId: opt(r.memo_id),
+    brandId: opt(r.brand_id),
     format: r.format === "carousel" || r.format === "reel" ? r.format : undefined,
     ctaKeyword: opt(r.cta_keyword),
     status: r.status,
     error: opt(r.error),
     claimedAt: iso(r.claimed_at),
+    createdAt: iso(r.created_at)!,
+  };
+}
+
+function toBrand(r: Row): BrandProfile {
+  return {
+    id: r.id,
+    slug: r.slug,
+    name: r.name,
+    niche: opt(r.niche),
+    playbook: opt(r.playbook),
+    handle: opt(r.handle),
+    accent: opt(r.accent),
+    theme: opt(r.theme),
+    language: opt(r.language),
+    bufferChannels: (opt(r.buffer_channels) ?? {}) as BrandProfile["bufferChannels"],
     createdAt: iso(r.created_at)!,
   };
 }
@@ -76,6 +95,7 @@ function toMemo(r: Row): Memo {
     name: r.name,
     transcript: opt(r.transcript),
     segments: opt(r.segments),
+    brandId: opt(r.brand_id),
     status: r.status,
     error: opt(r.error),
     attempts: r.attempts,
@@ -101,6 +121,7 @@ function toVariant(r: Row): PostVariant {
     url: opt(r.url),
     publishedAt: iso(r.published_at),
     claimedAt: iso(r.claimed_at),
+    brandId: opt(r.brand_id),
     createdAt: iso(r.created_at)!,
   };
 }
@@ -151,23 +172,28 @@ export class PostgresStore implements Store {
     // variant_id and metrics are kept when the incoming post does not carry them,
     // so re-ingesting a post we published ourselves cannot erase its provenance.
     const rows = await this.sql.query<Row>(
-      `insert into social_posts (id, channel, external_id, url, body, media_kinds, published_at, metrics, variant_id)
-       values ($1, $2, $3, $4, $5, $6::text[], $7, $8::jsonb, $9)
+      `insert into social_posts (id, channel, external_id, url, body, media_kinds, published_at, metrics, variant_id, brand_id)
+       values ($1, $2, $3, $4, $5, $6::text[], $7, $8::jsonb, $9, $10::uuid)
        on conflict (channel, external_id) do update set
          url = excluded.url, body = excluded.body, media_kinds = excluded.media_kinds,
          published_at = excluded.published_at,
          metrics = coalesce(excluded.metrics, social_posts.metrics),
-         variant_id = coalesce(excluded.variant_id, social_posts.variant_id)
+         variant_id = coalesce(excluded.variant_id, social_posts.variant_id),
+         brand_id = coalesce(excluded.brand_id, social_posts.brand_id)
        returning *`,
-      [p.id, p.channel, p.externalId, p.url ?? null, p.text, p.mediaKinds, p.publishedAt, json(p.metrics), p.variantId ?? null],
+      [p.id, p.channel, p.externalId, p.url ?? null, p.text, p.mediaKinds, p.publishedAt, json(p.metrics), p.variantId ?? null, p.brandId ?? null],
     );
     return toPost(rows[0]!);
   }
 
-  async listPosts(filter?: { channel?: Channel }) {
-    const rows = filter?.channel
-      ? await this.sql.query<Row>(`select * from social_posts where channel = $1 order by published_at`, [filter.channel])
-      : await this.sql.query<Row>(`select * from social_posts order by published_at`);
+  async listPosts(filter?: { channel?: Channel; brandId?: string | null }) {
+    const rows = await this.sql.query<Row>(
+      `select * from social_posts
+       where ($1::text is null or channel = $1)
+         and ($2::boolean = false or brand_id is not distinct from $3::uuid)
+       order by published_at`,
+      [filter?.channel ?? null, filter?.brandId !== undefined, filter?.brandId ?? null],
+    );
     return rows.map(toPost);
   }
 
@@ -178,13 +204,13 @@ export class PostgresStore implements Store {
 
   async putBrief(b: ContentBrief) {
     await this.sql.query(
-      `insert into social_briefs (id, idea, angle, goal, source_post_ids, asset_ids, channels, status, error, created_at, format, cta_keyword, memo_id)
-       values ($1, $2, $3, $4, $5::uuid[], $6::uuid[], $7::text[], $8, $9, $10, $11, $12, $13::uuid)
+      `insert into social_briefs (id, idea, angle, goal, source_post_ids, asset_ids, channels, status, error, created_at, format, cta_keyword, memo_id, brand_id)
+       values ($1, $2, $3, $4, $5::uuid[], $6::uuid[], $7::text[], $8, $9, $10, $11, $12, $13::uuid, $14::uuid)
        on conflict (id) do update set idea = excluded.idea, angle = excluded.angle, goal = excluded.goal,
          source_post_ids = excluded.source_post_ids, asset_ids = excluded.asset_ids,
          channels = excluded.channels, status = excluded.status, error = excluded.error,
-         format = excluded.format, cta_keyword = excluded.cta_keyword, memo_id = excluded.memo_id`,
-      [b.id, b.idea, b.angle ?? null, b.goal ?? null, b.sourcePostIds, b.assetIds, b.channels ?? null, b.status ?? "ready", b.error ?? null, b.createdAt, b.format ?? "post", b.ctaKeyword ?? null, b.memoId ?? null],
+         format = excluded.format, cta_keyword = excluded.cta_keyword, memo_id = excluded.memo_id, brand_id = excluded.brand_id`,
+      [b.id, b.idea, b.angle ?? null, b.goal ?? null, b.sourcePostIds, b.assetIds, b.channels ?? null, b.status ?? "ready", b.error ?? null, b.createdAt, b.format ?? "post", b.ctaKeyword ?? null, b.memoId ?? null, b.brandId ?? null],
     );
   }
 
@@ -209,15 +235,15 @@ export class PostgresStore implements Store {
   async putVariant(v: PostVariant) {
     await this.sql.query(
       `insert into social_variants (id, brief_id, channel, body, asset_ids, status, rationale, scheduled_at,
-         attempts, last_error, external_id, url, published_at, created_at)
-       values ($1, $2, $3, $4, $5::uuid[], $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         attempts, last_error, external_id, url, published_at, created_at, brand_id)
+       values ($1, $2, $3, $4, $5::uuid[], $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::uuid)
        on conflict (id) do update set channel = excluded.channel, body = excluded.body,
          asset_ids = excluded.asset_ids, status = excluded.status, rationale = excluded.rationale,
          scheduled_at = excluded.scheduled_at, attempts = excluded.attempts, last_error = excluded.last_error,
          external_id = excluded.external_id, url = excluded.url, published_at = excluded.published_at`,
       [
         v.id, v.briefId, v.channel, v.text, v.assetIds, v.status, v.rationale ?? null, v.scheduledAt ?? null,
-        v.attempts, v.lastError ?? null, v.externalId ?? null, v.url ?? null, v.publishedAt ?? null, v.createdAt,
+        v.attempts, v.lastError ?? null, v.externalId ?? null, v.url ?? null, v.publishedAt ?? null, v.createdAt, v.brandId ?? null,
       ],
     );
   }
@@ -245,13 +271,33 @@ export class PostgresStore implements Store {
     return rows[0] ? toVariant(rows[0]) : undefined;
   }
 
+  async putBrand(b: BrandProfile) {
+    await this.sql.query(
+      `insert into social_brands (id, slug, name, niche, playbook, handle, accent, theme, language, buffer_channels, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11)
+       on conflict (id) do update set slug = excluded.slug, name = excluded.name, niche = excluded.niche, playbook = excluded.playbook,
+         handle = excluded.handle, accent = excluded.accent, theme = excluded.theme, language = excluded.language,
+         buffer_channels = excluded.buffer_channels`,
+      [b.id, b.slug, b.name, b.niche ?? null, b.playbook ?? null, b.handle ?? null, b.accent ?? null, b.theme ?? null, b.language ?? null, JSON.stringify(b.bufferChannels ?? {}), b.createdAt],
+    );
+  }
+
+  async getBrand(idOrSlug: string) {
+    const rows = await this.sql.query<Row>(`select * from social_brands where slug = $1 or id::text = $1 limit 1`, [idOrSlug]);
+    return rows[0] ? toBrand(rows[0]) : undefined;
+  }
+
+  async listBrands() {
+    return (await this.sql.query<Row>(`select * from social_brands order by slug`)).map(toBrand);
+  }
+
   async putMemo(m: Memo) {
     await this.sql.query(
-      `insert into social_memos (id, source, drive_file_id, name, transcript, segments, status, error, attempts, idea_count, claimed_at, created_at)
-       values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12)
+      `insert into social_memos (id, source, drive_file_id, name, transcript, segments, status, error, attempts, idea_count, claimed_at, created_at, brand_id)
+       values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13::uuid)
        on conflict (id) do update set transcript = excluded.transcript, segments = excluded.segments, status = excluded.status,
          error = excluded.error, attempts = excluded.attempts, idea_count = excluded.idea_count, claimed_at = excluded.claimed_at`,
-      [m.id, m.source, m.driveFileId ?? null, m.name, m.transcript ?? null, m.segments ? JSON.stringify(m.segments) : null, m.status, m.error ?? null, m.attempts, m.ideaCount, m.claimedAt ?? null, m.createdAt],
+      [m.id, m.source, m.driveFileId ?? null, m.name, m.transcript ?? null, m.segments ? JSON.stringify(m.segments) : null, m.status, m.error ?? null, m.attempts, m.ideaCount, m.claimedAt ?? null, m.createdAt, m.brandId ?? null],
     );
   }
 

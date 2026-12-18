@@ -6,6 +6,7 @@ on:
     inputs:
       text: { description: "What you said or want to say (at least a few sentences)", required: true }
       name: { description: "A label for it (optional)", required: false }
+      brand: { description: "Brand (account) short name; leave empty for your own accounts", required: false }
 concurrency:
   group: social-worker
   cancel-in-progress: false
@@ -21,10 +22,11 @@ jobs:
       - run: npm ci
       - run: npm run build
       # Inputs go through env vars, never interpolated into the shell command.
-      - run: node dist/worker/main.js memo --text "$MEMO_TEXT" ${MEMO_NAME:+--name "$MEMO_NAME"}
+      - run: node dist/worker/main.js memo --text "$MEMO_TEXT" ${MEMO_NAME:+--name "$MEMO_NAME"} ${BRAND:+--brand "$BRAND"}
         env:
           MEMO_TEXT: ${{ inputs.text }}
           MEMO_NAME: ${{ inputs.name }}
+          BRAND: ${{ inputs.brand }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}

@@ -3,14 +3,14 @@ import { CHANNEL_LABELS, CHANNEL_SPECS, validateVariant } from "./channels.js";
 import { buildCarousel } from "./carousel/build.js";
 import type { Brand } from "./carousel/render.js";
 import { DEFAULT_SLIDES, MAX_SLIDES, MIN_SLIDES, type CarouselWriter } from "./carousel/write.js";
-import type { Asset, AssetKind, Channel, ContentBrief, MediaJob, Memo, PostVariant, PublishedPost, TranscriptSegment } from "./domain.js";
+import type { Asset, AssetKind, BrandProfile, Channel, ContentBrief, MediaJob, Memo, PostVariant, PublishedPost, TranscriptSegment } from "./domain.js";
 import { DEFAULT_MEMO_IDEAS, MAX_MEMO_IDEAS, type MemoIdea, type MemoPlanner } from "./memo.js";
 import { captionChunks, reelCut, snapSegments } from "./reel/align.js";
 import type { ReelAudio, ReelRenderer } from "./reel/ffmpeg.js";
 import { DEFAULT_BRAND } from "./carousel/render.js";
 import type { Transcriber } from "./transcribe.js";
 import { AdapterError, NotSupportedError, type ChannelAdapter, type FetchLike, type RemotePost } from "./adapters/types.js";
-import type { ContentGenerator, GeneratedVariant } from "./generate.js";
+import type { BrandBrief, ContentGenerator, GeneratedVariant } from "./generate.js";
 import {
   buildImagePrompt,
   buildVideoPrompt,
@@ -41,6 +41,8 @@ export interface EngineConfig {
   imageGenerator?: ImageGenerator;
   /** Writes carousels. Needs `mediaStorage` as well: the pages are drawn here and stored as public images. */
   carouselWriter?: CarouselWriter;
+  /** Builds the publishing adapters of an extra brand from its profile (its Buffer channels). Without it a brand cannot publish. */
+  brandAdapters?: (brand: BrandProfile) => Partial<Record<Channel, ChannelAdapter>>;
   /** Turns recordings into text. Needed for voice memos from audio. */
   transcriber?: Transcriber;
   /** Finds the ideas in a transcript. Needed for voice memos. */
@@ -82,6 +84,7 @@ export class ContentEngine {
   private readonly adapters: Partial<Record<Channel, ChannelAdapter>>;
   private readonly now: () => Date;
   private readonly audioCache = new Map<string, ReelAudio>();
+  private readonly brandAdapterCache = new Map<string, Partial<Record<Channel, ChannelAdapter>>>();
 
   constructor(private readonly cfg: EngineConfig) {
     this.store = cfg.store;
@@ -328,23 +331,23 @@ export class ContentEngine {
   // ── 1. Ingest ─────────────────────────────────────────────────────────
 
   /** Pull published posts from a channel's API. Returns the number stored. */
-  async ingest(channel: Channel, since?: Date): Promise<number> {
-    const adapter = this.requireAdapter(channel);
+  async ingest(channel: Channel, since?: Date, brandId?: string): Promise<number> {
+    const adapter = await this.requireAdapter(channel, brandId);
     if (!adapter.capabilities.canIngest) throw new NotSupportedError(`${channel} ingestion`);
-    return this.importPosts(await adapter.fetchPublished(since));
+    return this.importPosts(await adapter.fetchPublished(since), brandId);
   }
 
   /** Import posts from any source (data export, CSV, other tool). Idempotent per (channel, externalId). */
-  async importPosts(posts: RemotePost[]): Promise<number> {
-    for (const p of posts) await this.store.upsertPost({ ...p, id: crypto.randomUUID() });
+  async importPosts(posts: RemotePost[], brandId?: string): Promise<number> {
+    for (const p of posts) await this.store.upsertPost({ ...p, id: crypto.randomUUID(), brandId });
     return posts.length;
   }
 
   /** Refresh metrics for already-published posts on channels that can measure. */
-  async refreshMetrics(channel: Channel): Promise<number> {
-    const adapter = this.requireAdapter(channel);
+  async refreshMetrics(channel: Channel, brandId?: string): Promise<number> {
+    const adapter = await this.requireAdapter(channel, brandId);
     if (!adapter.capabilities.canMeasure) return 0;
-    const posts = await this.store.listPosts({ channel });
+    const posts = await this.store.listPosts({ channel, brandId: brandId ?? null });
     if (posts.length === 0) return 0;
 
     // One or two requests for all posts where the adapter can (Buffer's free plan allows few requests), else one each.
@@ -371,10 +374,13 @@ export class ContentEngine {
       (v) => !v.url && v.externalId && v.publishedAt && new Date(v.publishedAt).getTime() > cutoff,
     );
 
-    for (const channel of new Set(open.map((v) => v.channel))) {
-      const adapter = this.adapters[channel];
+    for (const key of new Set(open.map((v) => `${v.brandId ?? ""}|${v.channel}`))) {
+      const [brandPart, channelPart] = key.split("|") as [string, Channel];
+      const channel = channelPart;
+      const brandId = brandPart || undefined;
+      const adapter = (await this.adaptersFor(brandId))[channel];
       if (!adapter?.reconcile) continue;
-      const mine = open.filter((v) => v.channel === channel);
+      const mine = open.filter((v) => (v.brandId ?? "") === brandPart && v.channel === channel);
       let states: Awaited<ReturnType<NonNullable<ChannelAdapter["reconcile"]>>>;
       try {
         states = await adapter.reconcile(mine.map((v) => v.externalId!));
@@ -385,7 +391,7 @@ export class ContentEngine {
         const st = states.get(v.externalId!);
         if (st?.state === "sent" && st.url) {
           await this.store.putVariant({ ...v, url: st.url });
-          const post = (await this.store.listPosts({ channel })).find((p) => p.externalId === v.externalId);
+          const post = (await this.store.listPosts({ channel, brandId: brandId ?? null })).find((p) => p.externalId === v.externalId);
           if (post) await this.store.upsertPost({ ...post, url: st.url });
           result.sent.push(v.id);
         } else if (st?.state === "error") {
@@ -399,8 +405,9 @@ export class ContentEngine {
 
   // ── 2. Analyse ────────────────────────────────────────────────────────
 
-  async analyze(channels: Channel[]): Promise<Partial<Record<Channel, ChannelInsights>>> {
-    const posts = await this.store.listPosts();
+  async analyze(channels: Channel[], brandId?: string): Promise<Partial<Record<Channel, ChannelInsights>>> {
+    // What worked is learned per brand: a brand never learns from another brand's posts.
+    const posts = await this.store.listPosts({ brandId: brandId ?? null });
     return Object.fromEntries(channels.map((c) => [c, analyzeChannel(c, posts)]));
   }
 
@@ -415,6 +422,7 @@ export class ContentEngine {
     format?: ContentBrief["format"];
     ctaKeyword?: string;
     memoId?: string;
+    brandId?: string;
   }): Promise<ContentBrief> {
     const brief: ContentBrief = {
       id: crypto.randomUUID(),
@@ -426,6 +434,7 @@ export class ContentEngine {
       format: input.format,
       ctaKeyword: input.ctaKeyword,
       memoId: input.memoId,
+      brandId: input.brandId,
       status: "ready",
       createdAt: this.now().toISOString(),
     };
@@ -438,15 +447,16 @@ export class ContentEngine {
     const brief = await this.store.getBrief(briefId);
     if (!brief) throw new Error(`unknown brief ${briefId}`);
 
-    const [insights, assets] = await Promise.all([this.analyze(channels), this.store.getAssets(brief.assetIds)]);
+    const brand = await this.brandOf(brief.brandId);
+    const [insights, assets] = await Promise.all([this.analyze(channels, brief.brandId), this.store.getAssets(brief.assetIds)]);
     const examples = await this.pickExamples(brief, insights);
 
-    const generated = await this.cfg.generator.generate({ brief, channels, insights, examples, assets });
-    return this.saveDrafts(briefId, opts.assetIds ? generated.map((g) => ({ ...g, assetIds: opts.assetIds! })) : generated, insights);
+    const generated = await this.cfg.generator.generate({ brief, channels, insights, examples, assets, brand: this.briefOf(brand) });
+    return this.saveDrafts(briefId, opts.assetIds ? generated.map((g) => ({ ...g, assetIds: opts.assetIds! })) : generated, insights, brief.brandId);
   }
 
   /** Stores generated variants as drafts, or schedules them right away for channels in `autoApprove` when they are valid. */
-  private async saveDrafts(briefId: string, generated: GeneratedVariant[], insights: Partial<Record<Channel, ChannelInsights>>): Promise<PostVariant[]> {
+  private async saveDrafts(briefId: string, generated: GeneratedVariant[], insights: Partial<Record<Channel, ChannelInsights>>, brandId?: string): Promise<PostVariant[]> {
     const now = this.now();
     const out: PostVariant[] = [];
     for (const g of generated) {
@@ -459,6 +469,7 @@ export class ContentEngine {
         rationale: g.rationale,
         status: "draft",
         attempts: 0,
+        brandId,
         createdAt: now.toISOString(),
       };
       if (this.cfg.autoApprove?.includes(g.channel)) {
@@ -493,12 +504,13 @@ export class ContentEngine {
     const cap = Math.min(MAX_SLIDES, ...usable.map((c) => CHANNEL_SPECS[c].maxAssets));
     const slideCount = Math.max(MIN_SLIDES, Math.min(opts.slideCount ?? DEFAULT_SLIDES, cap));
 
-    const [insights, assets] = await Promise.all([this.analyze(usable), this.store.getAssets(brief.assetIds)]);
+    const brand = await this.brandOf(brief.brandId);
+    const [insights, assets] = await Promise.all([this.analyze(usable, brief.brandId), this.store.getAssets(brief.assetIds)]);
     const examples = await this.pickExamples(brief, insights);
     const built = await buildCarousel({
       writer,
-      input: { brief, channels: usable, insights, examples, assets, slideCount, keyword: opts.keyword ?? brief.ctaKeyword },
-      brand: this.cfg.brand,
+      input: { brief, channels: usable, insights, examples, assets, slideCount, keyword: opts.keyword ?? brief.ctaKeyword, brand: this.briefOf(brand) },
+      brand: this.styleFor(brand),
       fetch: this.cfg.fetch,
     });
 
@@ -518,7 +530,7 @@ export class ContentEngine {
       assetIds: pageIds,
       rationale,
     }));
-    return this.saveDrafts(briefId, generated, insights);
+    return this.saveDrafts(briefId, generated, insights, brief.brandId);
   }
 
   private async pickExamples(
@@ -576,7 +588,7 @@ export class ContentEngine {
    * A format or size the transcriber can never accept is recorded as a failed memo, so it is not retried every run;
    * a temporary error is thrown, and nothing is recorded, so the next run tries again.
    */
-  async addMemoFromAudio(input: { name: string; bytes: Uint8Array; mimeType: string; driveFileId?: string }): Promise<Memo> {
+  async addMemoFromAudio(input: { name: string; bytes: Uint8Array; mimeType: string; driveFileId?: string; brandId?: string }): Promise<Memo> {
     if (input.driveFileId) {
       const existing = await this.store.getMemoByDriveFile(input.driveFileId);
       if (existing) return existing;
@@ -596,20 +608,20 @@ export class ContentEngine {
       }
     } catch (err) {
       if (!(err instanceof AdapterError) || !err.permanent) throw err;
-      return this.saveMemo({ source: input.driveFileId ? "drive" : "cli", driveFileId: input.driveFileId, name: input.name, status: "failed", error: err.message.slice(0, 500) });
+      return this.saveMemo({ source: input.driveFileId ? "drive" : "cli", driveFileId: input.driveFileId, name: input.name, brandId: input.brandId, status: "failed", error: err.message.slice(0, 500) });
     }
-    if (!transcript) return this.saveMemo({ source: input.driveFileId ? "drive" : "cli", driveFileId: input.driveFileId, name: input.name, status: "failed", error: "no speech was found in the recording" });
-    const memo = await this.saveMemo({ source: input.driveFileId ? "drive" : "cli", driveFileId: input.driveFileId, name: input.name, transcript, segments: segments.length > 0 ? segments : undefined, status: "transcribed" });
+    if (!transcript) return this.saveMemo({ source: input.driveFileId ? "drive" : "cli", driveFileId: input.driveFileId, name: input.name, brandId: input.brandId, status: "failed", error: "no speech was found in the recording" });
+    const memo = await this.saveMemo({ source: input.driveFileId ? "drive" : "cli", driveFileId: input.driveFileId, name: input.name, brandId: input.brandId, transcript, segments: segments.length > 0 ? segments : undefined, status: "transcribed" });
     // Kept in memory for this run only, so a Reel can be made without fetching the recording again.
     if (segments.length > 0) this.audioCache.set(memo.id, { bytes: input.bytes, mimeType: input.mimeType, name: input.name });
     return memo;
   }
 
   /** A memo from text you already have (dictated, pasted or exported from a notes app). */
-  async addMemoFromText(input: { name: string; transcript: string }): Promise<Memo> {
+  async addMemoFromText(input: { name: string; transcript: string; brandId?: string }): Promise<Memo> {
     const transcript = input.transcript.trim();
     if (transcript.length < 40) throw new Error("the text is too short to find ideas in (at least 40 characters)");
-    return this.saveMemo({ source: "cli", name: input.name, transcript, status: "transcribed" });
+    return this.saveMemo({ source: "cli", name: input.name, brandId: input.brandId, transcript, status: "transcribed" });
   }
 
   private async saveMemo(m: Pick<Memo, "source" | "name" | "status"> & Partial<Memo>): Promise<Memo> {
@@ -650,7 +662,7 @@ export class ContentEngine {
     const assets = await this.store.getAssets(brief.assetIds);
     const photos = (await Promise.all(assets.filter((a) => a.kind === "image" && a.uri.startsWith("https://")).slice(0, 4).map((a) => this.fetchPhoto(a.uri)))).filter((p): p is { bytes: Uint8Array } => p !== undefined);
 
-    const mp4 = await renderer.render({ audio, start: cut.start, end: cut.end, hook: plan.hook ?? brief.idea.slice(0, 80), captions: captionChunks(cut.segments), cards, photos, brand: this.cfg.brand ?? DEFAULT_BRAND });
+    const mp4 = await renderer.render({ audio, start: cut.start, end: cut.end, hook: plan.hook ?? brief.idea.slice(0, 80), captions: captionChunks(cut.segments), cards, photos, brand: this.styleFor(await this.brandOf(brief.brandId)) });
     if (mp4.length > 45 * 1024 * 1024) throw new Error("the finished video is larger than 45 MB");
     const run = crypto.randomUUID().slice(0, 8);
     const uri = await storage.put(`reels/${briefId}/${run}.mp4`, mp4, "video/mp4");
@@ -686,20 +698,22 @@ export class ContentEngine {
       const planner = this.cfg.memoPlanner;
       if (!planner) throw new Error("no memo planner is configured (ANTHROPIC_API_KEY is needed)");
       if (!claimed.transcript) throw new Error("the memo has no transcript");
-      const channels = this.cfg.memoChannels ?? (Object.keys(this.adapters) as Channel[]);
-      if (channels.length === 0) throw new Error("no channels to draft for (configure a channel, or set MEMO_CHANNELS)");
+      const brand = await this.brandOf(claimed.brandId);
+      // MEMO_CHANNELS is for your own accounts; a brand drafts for the channels it has.
+      const channels = brand ? (Object.keys(await this.adaptersFor(claimed.brandId)) as Channel[]) : (this.cfg.memoChannels ?? (Object.keys(this.adapters) as Channel[]));
+      if (channels.length === 0) throw new Error(brand ? `the brand "${brand.slug}" has no channels (set its Buffer channels)` : "no channels to draft for (configure a channel, or set MEMO_CHANNELS)");
       const maxIdeas = Math.min(Math.max(this.cfg.memoMaxIdeas ?? DEFAULT_MEMO_IDEAS, 1), MAX_MEMO_IDEAS);
 
-      const insights = await this.analyze(channels);
+      const insights = await this.analyze(channels, claimed.brandId);
       const examples = await this.pickExamples({ id: "memo", idea: claimed.transcript.slice(0, 300), sourcePostIds: [], assetIds: [], createdAt: claimed.createdAt }, insights);
       const reelsPossible = Boolean(this.cfg.reelRenderer && this.cfg.mediaStorage && claimed.segments?.length && (this.audioCache.has(claimed.id) || this.cfg.memoAudio));
       const maxReelSeconds = this.cfg.reelMaxSeconds ?? 60;
-      const planned = await planner.plan({ transcript: claimed.transcript, maxIdeas, channels, examples, segments: reelsPossible ? claimed.segments : undefined, allowReels: reelsPossible, maxReelSeconds });
+      const planned = await planner.plan({ transcript: claimed.transcript, maxIdeas, channels, examples, segments: reelsPossible ? claimed.segments : undefined, allowReels: reelsPossible, maxReelSeconds, brand: this.briefOf(brand) });
 
       for (const idea of planned) {
         const carousel = idea.format === "carousel" && this.cfg.carouselWriter && this.cfg.mediaStorage;
         const reel = idea.format === "reel" && reelsPossible;
-        const brief = await this.createBrief({ idea: idea.idea, angle: idea.angle, format: reel ? "reel" : carousel ? "carousel" : "post", ctaKeyword: carousel ? idea.keyword : undefined, memoId: claimed.id });
+        const brief = await this.createBrief({ idea: idea.idea, angle: idea.angle, format: reel ? "reel" : carousel ? "carousel" : "post", ctaKeyword: carousel ? idea.keyword : undefined, memoId: claimed.id, brandId: claimed.brandId });
         try {
           let made: PostVariant[];
           if (reel) {
@@ -797,7 +811,7 @@ export class ContentEngine {
   > {
     this.notifyErrors = [];
     const recovered = await this.recoverStranded();
-    const published = await runDue(this.store, this.adapters, this.now(), this.cfg.scheduler);
+    const published = await runDue(this.store, (v) => this.adaptersFor(v.brandId), this.now(), this.cfg.scheduler);
     const reconciled = await this.reconcileHandoffs();
     published.failed.push(...reconciled.failed);
     const requests = await this.processBriefRequests();
@@ -915,10 +929,40 @@ export class ContentEngine {
 
   // ── helpers ───────────────────────────────────────────────────────────
 
-  private requireAdapter(channel: Channel): ChannelAdapter {
-    const a = this.adapters[channel];
-    if (!a) throw new Error(`no adapter configured for ${channel}`);
+  private async requireAdapter(channel: Channel, brandId?: string | null): Promise<ChannelAdapter> {
+    const a = (await this.adaptersFor(brandId))[channel];
+    if (!a) throw new Error(`no adapter configured for ${channel}${brandId ? " on this brand" : ""}`);
     return a;
+  }
+
+  /** The brand's profile, or undefined for your own accounts (the default brand). Throws for a brand that does not exist. */
+  private async brandOf(brandId?: string | null): Promise<BrandProfile | undefined> {
+    if (!brandId) return undefined;
+    const brand = await this.store.getBrand(brandId);
+    if (!brand) throw new Error(`unknown brand ${brandId}`);
+    return brand;
+  }
+
+  /** The publishing adapters of a brand: your own for the default brand, built from the profile for the others. */
+  private async adaptersFor(brandId?: string | null): Promise<Partial<Record<Channel, ChannelAdapter>>> {
+    if (!brandId) return this.adapters;
+    const cached = this.brandAdapterCache.get(brandId);
+    if (cached) return cached;
+    const brand = await this.brandOf(brandId);
+    const built = brand ? (this.cfg.brandAdapters?.(brand) ?? {}) : {};
+    this.brandAdapterCache.set(brandId, built);
+    return built;
+  }
+
+  private briefOf(brand: BrandProfile | undefined): BrandBrief | undefined {
+    return brand ? { name: brand.name, niche: brand.niche, language: brand.language, playbook: brand.playbook } : undefined;
+  }
+
+  /** Look for carousels and Reels. A brand has its own handle and colours; it never inherits your own handle. */
+  private styleFor(brand: BrandProfile | undefined) {
+    const base = this.cfg.brand ?? DEFAULT_BRAND;
+    if (!brand) return base;
+    return { handle: brand.handle, accent: brand.accent ?? base.accent, theme: brand.theme ?? base.theme };
   }
 
   private async requireVariant(id: string): Promise<PostVariant> {

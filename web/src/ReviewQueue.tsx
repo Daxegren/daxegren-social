@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { SocialApi } from "./api";
+import type { BrandSummary, SocialApi } from "./api";
 import type { Asset, PostVariant, VariantStatus } from "../../src/domain.js";
 import { CHANNEL_LABELS, formatWhen } from "./format";
 import { VariantCard } from "./VariantCard";
@@ -18,6 +18,12 @@ export function ReviewQueue({ api }: { api: SocialApi }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   const [busyId, setBusyId] = useState<string>();
+  const [brands, setBrands] = useState<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    // Brands are optional: without them (or when they cannot be read) every draft is simply one of your own.
+    void api.listBrands?.().then((list: BrandSummary[]) => setBrands(new Map(list.map((b) => [b.id, b.name])))).catch(() => undefined);
+  }, [api]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -87,6 +93,7 @@ export function ReviewQueue({ api }: { api: SocialApi }) {
             <VariantCard
               key={v.id}
               variant={v}
+              brandName={v.brandId ? (brands.get(v.brandId) ?? "annat varumärke") : undefined}
               assets={v.assetIds.flatMap((id) => assets.get(id) ?? [])}
               busy={busyId === v.id}
               onApprove={(text, scheduledAt) => act(v.id, () => api.approve(v.id, { text, scheduledAt }))}

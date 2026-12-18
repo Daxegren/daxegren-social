@@ -22,12 +22,16 @@ const defaultBackoff = (attempt: number) => Math.min(60 * 60 * 1000, 2 ** attemp
  * atomic status transition before the network call, so overlapping ticks (or
  * two workers) can never publish the same variant twice.
  */
+export type AdapterSource = Partial<Record<Channel, ChannelAdapter>> | ((variant: PostVariant) => Promise<Partial<Record<Channel, ChannelAdapter>>>);
+
 export async function runDue(
   store: Store,
-  adapters: Partial<Record<Channel, ChannelAdapter>>,
+  adapters: AdapterSource,
   now: Date,
   opts: SchedulerOptions = {},
 ): Promise<TickResult> {
+  // With several brands each variant is published through its own brand's channels.
+  const adaptersFor = typeof adapters === "function" ? adapters : async () => adapters;
   const maxAttempts = opts.maxAttempts ?? 5;
   const backoff = opts.backoffMs ?? defaultBackoff;
   const result: TickResult = { published: [], retried: [], failed: [] };
@@ -54,7 +58,7 @@ export async function runDue(
       await store.putVariant(v);
     };
 
-    const adapter = adapters[v.channel];
+    const adapter = (await adaptersFor(v))[v.channel];
     if (!adapter) {
       await fail(`no adapter configured for ${v.channel}`, true);
       continue;
@@ -84,6 +88,7 @@ export async function runDue(
         mediaKinds: assets.map((a) => a.kind),
         publishedAt: v.publishedAt,
         variantId: v.id,
+        brandId: v.brandId,
       });
       result.published.push(v.id);
     } catch (err) {

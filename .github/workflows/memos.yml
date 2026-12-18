@@ -6,6 +6,8 @@ on:
   schedule:
     - cron: "23 * * * *"
   workflow_dispatch:
+    inputs:
+      brand: { description: "Brand (account) the new memos are for; leave empty for your own accounts", required: false }
 concurrency:
   group: social-worker
   cancel-in-progress: false
@@ -21,8 +23,9 @@ jobs:
       - run: sudo apt-get update -y && sudo apt-get install -y ffmpeg # Reels are drawn with ffmpeg
       - run: npm ci
       - run: npm run build
-      - run: node dist/worker/main.js memo-sync
+      - run: node dist/worker/main.js memo-sync ${BRAND:+--brand "$BRAND"}
         env:
+          BRAND: ${{ inputs.brand }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}

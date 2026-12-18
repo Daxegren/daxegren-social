@@ -50,6 +50,8 @@ export interface PublishedPost {
   metrics?: Metrics;
   /** Set when the post was published by this engine. */
   variantId?: string;
+  /** The brand whose channel it is on. Absent means the default brand (your own accounts). */
+  brandId?: string;
 }
 
 /** `requested` briefs come from the review app; the worker turns them into drafts. */
@@ -72,6 +74,8 @@ export interface ContentBrief {
   ctaKeyword?: string;
   /** The voice memo this idea came from. */
   memoId?: string;
+  /** The brand this idea is for. Absent means the default brand (your own accounts). */
+  brandId?: string;
   /** Absent means `ready` (briefs created directly by the engine). */
   status?: BriefStatus;
   /** Why a request failed. */
@@ -106,6 +110,8 @@ export interface PostVariant {
   publishedAt?: string;
   /** When a worker started publishing it. */
   claimedAt?: string;
+  /** The brand it is published for (copied from its brief). Absent means the default brand. */
+  brandId?: string;
   createdAt: string;
 }
 
@@ -153,11 +159,40 @@ export interface Memo {
   segments?: TranscriptSegment[];
   status: MemoStatus;
   error?: string;
+  /** The brand whose drafts come out of this memo. Absent means the default brand. */
+  brandId?: string;
   /** How many times drafting from the transcript has been tried. */
   attempts: number;
   /** Ideas that became drafts. */
   ideaCount: number;
   /** When a worker started planning it. */
   claimedAt?: string;
+  createdAt: string;
+}
+
+export const BRAND_SLUG = /^[a-z0-9][a-z0-9-]{0,30}$/;
+
+/**
+ * A brand is one account (or one set of accounts) with its own niche, look, channels and rules. Your own accounts are the
+ * default brand and need no row; extra brands (for example anonymous niche pages) are rows in `social_brands`.
+ */
+export interface BrandProfile {
+  id: string;
+  /** Short name used on the command line and in workflows: `a-z`, `0-9` and `-`. */
+  slug: string;
+  name: string;
+  /** One line about what the brand is for. Given to the writer. */
+  niche?: string;
+  /** The rules every post of this brand follows (promise, tone, structure). Given to the writer. */
+  playbook?: string;
+  /** Printed on carousel pages and Reels, e.g. `@mittkonto`. */
+  handle?: string;
+  /** `#rrggbb`. */
+  accent?: string;
+  theme?: "dark" | "light";
+  /** Language of the posts, e.g. `sv` or `en`. */
+  language?: string;
+  /** Buffer channel id per channel, e.g. `{ "instagram": "abc123" }`. */
+  bufferChannels: Partial<Record<Channel, string>>;
   createdAt: string;
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CHANNELS, type Asset, type BriefStatus, type Channel, type ContentBrief } from "../../src/domain.js";
-import { validateUpload, type CreateApi } from "./api";
+import { validateUpload, type BrandSummary, type CreateApi } from "./api";
 import { CHANNEL_LABELS, formatWhen } from "./format";
 
 const STATUS_LABEL: Record<BriefStatus, string> = {
@@ -22,6 +22,8 @@ export function CreateView({ api }: { api: CreateApi }) {
   const [goal, setGoal] = useState("");
   const [channels, setChannels] = useState<Set<Channel>>(new Set());
   const [format, setFormat] = useState<"post" | "carousel">("post");
+  const [brands, setBrands] = useState<BrandSummary[]>([]);
+  const [brandId, setBrandId] = useState("");
   const [keyword, setKeyword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<Notice>();
@@ -41,6 +43,11 @@ export function CreateView({ api }: { api: CreateApi }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    // Brands are optional: without any, the form looks as before and everything is for your own accounts.
+    void api.listBrands?.().then(setBrands).catch(() => undefined);
+  }, [api]);
 
   const toggle = <T,>(set: Set<T>, value: T) => {
     const next = new Set(set);
@@ -91,6 +98,7 @@ export function CreateView({ api }: { api: CreateApi }) {
         assetIds: [...selected],
         format,
         ctaKeyword: format === "carousel" ? keyword.trim() || undefined : undefined,
+        ...(brandId ? { brandId } : {}),
       });
       setIdea("");
       setKeyword("");
@@ -165,6 +173,30 @@ export function CreateView({ api }: { api: CreateApi }) {
           </details>
         </div>
 
+        {brands.length > 0 && (
+          <div>
+            <label htmlFor="brand" className="text-sm font-medium text-slate-700">
+              Konto
+            </label>
+            <select
+              id="brand"
+              className={input}
+              value={brandId}
+              onChange={(e) => {
+                setBrandId(e.target.value);
+                setChannels(new Set()); // each brand publishes to its own channels
+              }}
+            >
+              <option value="">Mina egna konton</option>
+              {brands.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         <fieldset>
           <legend className="text-sm font-medium text-slate-700">3. Format</legend>
           <div className="mt-2 flex gap-2">
@@ -188,13 +220,16 @@ export function CreateView({ api }: { api: CreateApi }) {
         <fieldset>
           <legend className="text-sm font-medium text-slate-700">4. Kanaler</legend>
           <div className="mt-2 flex flex-wrap gap-2">
-            {CHANNELS.map((c) => (
+            {(brandId ? (brands.find((b) => b.id === brandId)?.channels ?? []) : [...CHANNELS]).map((c) => (
               <label key={c} className={`cursor-pointer rounded border px-3 py-2 text-sm ${channels.has(c) ? "border-slate-900 bg-slate-900 text-white" : "border-slate-300 bg-white text-slate-700"}`}>
                 <input type="checkbox" className="sr-only" checked={channels.has(c)} onChange={() => setChannels((s) => toggle(s, c))} />
                 {CHANNEL_LABELS[c] ?? c}
               </label>
             ))}
           </div>
+          {brandId && (brands.find((b) => b.id === brandId)?.channels.length ?? 0) === 0 && (
+            <p className="mt-2 text-xs text-amber-700">Det här kontot har inga kanaler än. Lägg till dem med kommandot brand set.</p>
+          )}
         </fieldset>
 
         <button type="submit" disabled={!ready} className="w-full rounded bg-emerald-600 px-4 py-3 text-base font-medium text-white disabled:cursor-not-allowed disabled:opacity-40">

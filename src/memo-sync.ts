@@ -28,6 +28,8 @@ export async function syncMemos(opts: {
   engine: ContentEngine;
   /** Recordings transcribed per run. Default 5. */
   maxNew?: number;
+  /** The brand the new memos are for. Absent means your own accounts. */
+  brandId?: string;
 }): Promise<MemoSyncResult> {
   const maxNew = opts.maxNew ?? 5;
   const result: MemoSyncResult = { transcribed: [], known: 0, remaining: 0, skipped: [], failed: [], drafts: 0, planned: 0 };
@@ -52,7 +54,7 @@ export async function syncMemos(opts: {
     }
     try {
       const bytes = await opts.drive.download(file);
-      const memo = await opts.engine.addMemoFromAudio({ name: file.name, bytes, mimeType: file.mimeType, driveFileId: file.id });
+      const memo = await opts.engine.addMemoFromAudio({ name: file.name, bytes, mimeType: file.mimeType, driveFileId: file.id, brandId: opts.brandId });
       if (memo.status === "failed") result.failed.push({ name: file.name, reason: memo.error ?? "unknown error" });
       else result.transcribed.push(file.name);
     } catch (err) {

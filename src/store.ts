@@ -1,5 +1,6 @@
 import type {
   Asset,
+  BrandProfile,
   BriefStatus,
   Channel,
   ContentBrief,
@@ -22,7 +23,8 @@ export interface Store {
 
   /** Upsert keyed on (channel, externalId). Returns the stored post. */
   upsertPost(post: PublishedPost): Promise<PublishedPost>;
-  listPosts(filter?: { channel?: Channel }): Promise<PublishedPost[]>;
+  /** `brandId`: omitted = every post, `null` = the default brand's posts, a string = that brand's. */
+  listPosts(filter?: { channel?: Channel; brandId?: string | null }): Promise<PublishedPost[]>;
   getPost(id: string): Promise<PublishedPost | undefined>;
 
   putBrief(brief: ContentBrief): Promise<void>;
@@ -34,6 +36,11 @@ export interface Store {
   putVariant(variant: PostVariant): Promise<void>;
   getVariant(id: string): Promise<PostVariant | undefined>;
   listVariants(filter?: { status?: VariantStatus; briefId?: string }): Promise<PostVariant[]>;
+
+  putBrand(brand: BrandProfile): Promise<void>;
+  /** By id or by slug. */
+  getBrand(idOrSlug: string): Promise<BrandProfile | undefined>;
+  listBrands(): Promise<BrandProfile[]>;
 
   putMemo(memo: Memo): Promise<void>;
   getMemo(id: string): Promise<Memo | undefined>;
@@ -62,6 +69,7 @@ export class MemoryStore implements Store {
   private variants = new Map<string, PostVariant>();
   private mediaJobs = new Map<string, MediaJob>();
   private memos = new Map<string, Memo>();
+  private brands = new Map<string, BrandProfile>();
 
   constructor(private readonly opts: { now?: () => Date } = {}) {}
 
@@ -95,9 +103,10 @@ export class MemoryStore implements Store {
     return structuredClone(stored);
   }
 
-  async listPosts(filter?: { channel?: Channel }) {
+  async listPosts(filter?: { channel?: Channel; brandId?: string | null }) {
     return [...this.posts.values()]
       .filter((p) => !filter?.channel || p.channel === filter.channel)
+      .filter((p) => filter?.brandId === undefined || (p.brandId ?? null) === filter.brandId)
       .map((p) => structuredClone(p));
   }
 
@@ -130,6 +139,20 @@ export class MemoryStore implements Store {
     b.status = to;
     b.claimedAt = this.now();
     return structuredClone(b);
+  }
+
+  async putBrand(brand: BrandProfile) {
+    if ([...this.brands.values()].some((b) => b.slug === brand.slug && b.id !== brand.id)) throw new Error(`brand slug "${brand.slug}" is taken`);
+    this.brands.set(brand.id, structuredClone(brand));
+  }
+
+  async getBrand(idOrSlug: string) {
+    const b = this.brands.get(idOrSlug) ?? [...this.brands.values()].find((x) => x.slug === idOrSlug);
+    return b ? structuredClone(b) : undefined;
+  }
+
+  async listBrands() {
+    return [...this.brands.values()].sort((a, b) => a.slug.localeCompare(b.slug)).map((b) => structuredClone(b));
   }
 
   async putMemo(memo: Memo) {

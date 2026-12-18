@@ -2,7 +2,18 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Asset, Channel, ContentBrief, PostVariant, VariantStatus } from "../../src/domain.js";
 
 /** What the review queue needs from the backend. Faked in tests. */
+/** What the app needs to know about a brand: enough to show its name and to pick it. */
+export interface BrandSummary {
+  id: string;
+  slug: string;
+  name: string;
+  /** The channels the brand can publish to (its Buffer channels). */
+  channels: Channel[];
+}
+
 export interface SocialApi {
+  /** Extra brands (accounts) next to your own. Absent or empty means only your own accounts. */
+  listBrands?(): Promise<BrandSummary[]>;
   listVariants(status: VariantStatus): Promise<PostVariant[]>;
   getAssets(ids: string[]): Promise<Asset[]>;
   approve(id: string, input: { text: string; scheduledAt: Date }): Promise<void>;
@@ -31,8 +42,15 @@ export function toVariant(r: Row): PostVariant {
     externalId: opt(r.external_id),
     url: opt(r.url),
     publishedAt: iso(r.published_at),
+    brandId: opt(r.brand_id),
     createdAt: new Date(r.created_at).toISOString(),
   };
+}
+
+async function readBrands(client: SupabaseClient): Promise<BrandSummary[]> {
+  const { data, error } = await client.from("social_brands").select("id, slug, name, buffer_channels").order("name");
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((r: Row) => ({ id: r.id, slug: r.slug, name: r.name, channels: Object.keys(r.buffer_channels ?? {}) as Channel[] }));
 }
 
 function toAsset(r: Row): Asset {
@@ -42,6 +60,7 @@ function toAsset(r: Row): Asset {
 /** Row level security (migration 0002) is what actually protects the data; this only talks to PostgREST. */
 export function supabaseSocialApi(client: SupabaseClient): SocialApi {
   return {
+    listBrands: () => readBrands(client),
     async listVariants(status) {
       const { data, error } = await client
         .from("social_variants")
@@ -107,9 +126,10 @@ export function validateUpload(file: { name: string; type: string; size: number 
 }
 
 export interface CreateApi {
+  listBrands?(): Promise<BrandSummary[]>;
   listAssets(limit?: number): Promise<Asset[]>;
   uploadAsset(file: File): Promise<Asset>;
-  requestDrafts(input: { idea: string; angle?: string; goal?: string; channels: Channel[]; assetIds: string[]; format?: "post" | "carousel"; ctaKeyword?: string }): Promise<void>;
+  requestDrafts(input: { idea: string; angle?: string; goal?: string; channels: Channel[]; assetIds: string[]; format?: "post" | "carousel"; ctaKeyword?: string; brandId?: string }): Promise<void>;
   listRequests(limit?: number): Promise<ContentBrief[]>;
 }
 
@@ -124,6 +144,7 @@ function toBrief(r: Row): ContentBrief {
     channels: opt(r.channels),
     format: r.format === "carousel" ? "carousel" : undefined,
     ctaKeyword: opt(r.cta_keyword),
+    brandId: opt(r.brand_id),
     status: r.status,
     error: opt(r.error),
     createdAt: new Date(r.created_at).toISOString(),
@@ -132,6 +153,7 @@ function toBrief(r: Row): ContentBrief {
 
 export function supabaseCreateApi(client: SupabaseClient): CreateApi {
   return {
+    listBrands: () => readBrands(client),
     async listAssets(limit = 24) {
       const { data, error } = await client.from("social_assets").select("*").order("created_at", { ascending: false }).limit(limit);
       if (error) throw new Error(error.message);
@@ -163,10 +185,21 @@ export function supabaseCreateApi(client: SupabaseClient): CreateApi {
       return toAsset(data);
     },
 
-    async requestDrafts({ idea, angle, goal, channels, assetIds, format, ctaKeyword }) {
+    async requestDrafts({ idea, angle, goal, channels, assetIds, format, ctaKeyword, brandId }) {
       const { error } = await client
         .from("social_briefs")
-        .insert({ idea, angle: angle || null, goal: goal || null, channels, asset_ids: assetIds, status: "requested", format: format ?? "post", cta_keyword: format === "carousel" ? ctaKeyword || null : null });
+        .insert({
+          idea,
+          angle: angle || null,
+          goal: goal || null,
+          channels,
+          asset_ids: assetIds,
+          status: "requested",
+          format: format ?? "post",
+          cta_keyword: format === "carousel" ? ctaKeyword || null : null,
+          // Only sent for an extra brand; your own accounts are the default (no brand).
+          ...(brandId ? { brand_id: brandId } : {}),
+        });
       if (error) throw new Error(error.message);
     },
 

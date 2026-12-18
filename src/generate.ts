@@ -4,6 +4,30 @@ import { answerText, claudeClient, DEFAULT_CLAUDE_MODEL, FALLBACK_BETA, fallback
 import { CHANNEL_SPECS } from "./channels.js";
 import type { Asset, Channel, ContentBrief, PublishedPost } from "./domain.js";
 
+/** What the writer is told about the brand it writes for. */
+export interface BrandBrief {
+  name: string;
+  niche?: string;
+  /** e.g. `sv` or `en`. */
+  language?: string;
+  /** The rules every post of the brand follows. */
+  playbook?: string;
+}
+
+const LANGUAGE_NAMES: Record<string, string> = { sv: "Swedish", en: "English", no: "Norwegian", da: "Danish", fi: "Finnish", de: "German", fr: "French", es: "Spanish" };
+
+/** The brand section of a prompt, or nothing for the default brand. Used by every writer. */
+export function brandSection(brand: BrandBrief | undefined): string {
+  if (!brand) return "";
+  const language = brand.language ? (LANGUAGE_NAMES[brand.language.toLowerCase()] ?? brand.language) : undefined;
+  return [
+    `## Brand\nYou write for the brand "${brand.name}"${brand.niche ? `: ${brand.niche}` : ""}.${language ? ` Write every post in ${language}, whatever language the example posts are in.` : ""}`,
+    brand.playbook ? `### The brand's rules (every post follows them)\n${brand.playbook}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 export interface GenerationInput {
   brief: ContentBrief;
   channels: Channel[];
@@ -12,6 +36,8 @@ export interface GenerationInput {
   examples: PublishedPost[];
   /** Assets available to attach (captured by the owner or generated). Images are shown to the model. */
   assets: Asset[];
+  /** The brand the posts are for. Absent for your own accounts. */
+  brand?: BrandBrief;
   /** What the engine has learned about what works (updated by `research`). */
   playbook?: string;
   /** What is trending right now in the owner's field (updated by `research`). */
@@ -130,6 +156,7 @@ export function buildPrompt(input: GenerationInput, shownAssetIds: Set<string> =
   const assetLines = assets.map((a) => `${a.id}: ${a.kind}, ${a.origin === "captured" ? "own" : "generated"}${shownAssetIds.has(a.id) ? " (shown below)" : a.kind === "video" ? " (video, cannot be viewed)" : ""}`);
   return [
     `## Brief\nIdea: ${brief.idea}\nAngle: ${brief.angle ?? "-"}\nGoal: ${brief.goal ?? "-"}`,
+    brandSection(input.brand),
     input.playbook ? `## Playbook (what has been learned about what works)\n${input.playbook}` : "",
     input.trends ? `## Trends right now\n${input.trends}` : "",
     `## Channels and hard limits\n${JSON.stringify(specs)}`,

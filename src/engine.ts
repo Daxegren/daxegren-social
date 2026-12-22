@@ -12,6 +12,7 @@ import type { Transcriber } from "./transcribe.js";
 import { AdapterError, NotSupportedError, type ChannelAdapter, type FetchLike, type RemotePost } from "./adapters/types.js";
 import type { BrandBrief, ContentGenerator, GeneratedVariant } from "./generate.js";
 import { downloadClip, fidelityWarnings, verifyClip, type FidelityChecker, type FrameExtractor } from "./fidelity.js";
+import type { MontageInput, MontageRenderer, MontageResult } from "./montage/render.js";
 import { checkText, quotableReviews, type ProductBrief } from "./product.js";
 import {
   buildImagePrompt,
@@ -55,6 +56,8 @@ export interface EngineConfig {
   memoMaxIdeas?: number;
   /** Makes Reels (vertical video with the owner's voice) from voice memos. Needs `mediaStorage`, a timed transcript and the recording. */
   reelRenderer?: ReelRenderer;
+  /** Cuts clips together to music (beats, speed ramps, grade, text cards, sound effects). Needs `mediaStorage` to keep the result. */
+  montageRenderer?: MontageRenderer;
   /** Longest Reel in seconds. Default 60. */
   reelMaxSeconds?: number;
   /** Fetches a memo's recording again (it is not kept). Memos transcribed in this same run need no fetching. */
@@ -110,6 +113,29 @@ export class ContentEngine {
     const asset: Asset = { id: crypto.randomUUID(), kind, origin, uri, createdAt: this.now().toISOString(), meta };
     await this.store.putAsset(asset);
     return asset;
+  }
+
+  // ── Montage ───────────────────────────────────────────────────────────
+
+  /**
+   * Cuts clips together to music and returns the video. Material that is generated is always labelled: the label can only be
+   * switched off when every clip is marked as your own footage.
+   */
+  async renderMontage(input: MontageInput): Promise<MontageResult> {
+    const renderer = this.cfg.montageRenderer;
+    if (!renderer) throw new Error("no montage renderer is configured");
+    if (input.aiLabel === false && input.clips.some((c) => c.ai !== false)) throw new Error("the AI label can only be removed when every clip is marked as your own footage");
+    return renderer.render(input);
+  }
+
+  /** Renders a montage and keeps it as a video asset, ready to attach to a draft (it is checked against the product there). */
+  async createMontage(input: MontageInput, meta: Record<string, unknown> = {}): Promise<{ asset: Asset; result: MontageResult }> {
+    const storage = this.cfg.mediaStorage;
+    if (!storage) throw new Error("montages need public storage (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY)");
+    const result = await this.renderMontage(input);
+    const uri = await storage.put(`montages/${crypto.randomUUID()}.mp4`, result.bytes, "video/mp4");
+    const asset = await this.saveAsset("video", "generated", uri, { ...meta, source: "montage", bpm: Math.round(result.plan.bpm), seconds: Math.round(result.plan.duration), cuts: result.plan.segments.length, clips: input.clips.length });
+    return { asset, result };
   }
 
   // ── Media generation (paid, asynchronous) ─────────────────────────────

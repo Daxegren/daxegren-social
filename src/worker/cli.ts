@@ -19,6 +19,7 @@ import { listBufferChannels } from "../adapters/buffer-channels.js";
 import { parsePosts } from "./importer.js";
 import { migrate } from "./migrate.js";
 import { ClaudeFidelityChecker } from "../fidelity.js";
+import { MONTAGE_USAGE, runMontageCommand, type MontageFlags } from "./montage-cli.js";
 import { PRODUCT_USAGE, runProductCommand } from "./product-cli.js";
 
 export const USAGE = `usage: social <command>
@@ -47,6 +48,7 @@ export const USAGE = `usage: social <command>
            [--buffer instagram=<id>,linkedin=<id>] [--playbook "<rules>"]
   brand list                                list the brands
 ${PRODUCT_USAGE}
+${MONTAGE_USAGE}
   learn                                     read what is live and refresh results, for your own accounts and every brand
   (generate, carousel, memo, ingest and refresh-metrics take --brand <slug>; without it they work on your own accounts)
   add-asset <image|video> <https-url>       register a photo or video you made yourself; prints its id
@@ -122,6 +124,20 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
       "drive-id": { type: "string" },
       reference: { type: "string" },
       frames: { type: "string" },
+      clips: { type: "string" },
+      music: { type: "string" },
+      "music-start": { type: "string" },
+      bpm: { type: "string" },
+      duration: { type: "string" },
+      pattern: { type: "string" },
+      grade: { type: "string" },
+      ramps: { type: "string" },
+      card: { type: "string", multiple: true },
+      own: { type: "string" },
+      label: { type: "string" },
+      "no-label": { type: "boolean" },
+      "no-sfx": { type: "boolean" },
+      out: { type: "string" },
     },
   });
   const [command, ...rest] = positionals;
@@ -282,6 +298,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
       if (after?.status !== "planned") throw new Error(`${summary}${after?.error ? `\n${after.error}` : ""}`);
       return after.error ? `${summary}\n${after.error}` : summary;
     }
+    case "montage":
+      return runMontageCommand(engine, values as MontageFlags, { fetch: deps.fetch, productId: await productIdOf() });
     case "carousel": {
       const idea = rest[0];
       if (!idea) throw new Error('carousel needs an idea: social carousel "<idea>" --channels linkedin,instagram');

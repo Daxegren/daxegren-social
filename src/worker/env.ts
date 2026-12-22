@@ -1,3 +1,4 @@
+import { FfmpegMontageRenderer } from "../montage/render.js";
 import { ClaudeFidelityChecker, FfmpegFrameExtractor } from "../fidelity.js";
 import { GeminiImageGenerator } from "../adapters/gemini-image.js";
 import { BufferAdapter } from "../adapters/buffer.js";
@@ -147,6 +148,7 @@ export function buildEngine(env: Env, store: Store, opts: { fetch?: FetchLike; n
       brandAdapters: brandAdapters(env, opts.fetch),
       reelRenderer: env.MEMO_REELS === "false" ? undefined : new FfmpegReelRenderer(),
       reelMaxSeconds: reelSeconds,
+      montageRenderer: new FfmpegMontageRenderer(),
       memoAudio: drive
         ? async (memo) => (memo.driveFileId ? { bytes: await drive!.download({ id: memo.driveFileId }), mimeType: audioMime("", memo.name) ?? "audio/m4a", name: memo.name } : undefined)
         : undefined,

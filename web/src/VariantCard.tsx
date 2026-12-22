@@ -65,6 +65,17 @@ export function VariantCard({ variant, brandName, assets, busy, onApprove, onRej
         disabled={busy}
       />
 
+      {variant.warnings && variant.warnings.length > 0 && (
+        <div role="alert" className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
+          <p className="font-medium">Kontrollera innan du godkänner:</p>
+          <ul className="mt-1 list-disc pl-4">
+            {variant.warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {variant.rationale && (
         <p className="mt-2 text-xs text-slate-500">
           <span className="font-medium">Varför:</span> {variant.rationale}

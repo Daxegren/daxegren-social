@@ -18,6 +18,7 @@ import { audioMime, MAX_AUDIO_BYTES } from "../transcribe.js";
 import { listBufferChannels } from "../adapters/buffer-channels.js";
 import { parsePosts } from "./importer.js";
 import { migrate } from "./migrate.js";
+import { PRODUCT_USAGE, runProductCommand } from "./product-cli.js";
 
 export const USAGE = `usage: social <command>
 
@@ -44,6 +45,7 @@ export const USAGE = `usage: social <command>
            [--niche <text>] [--language sv|en] [--handle @x] [--accent #rrggbb] [--theme dark|light]
            [--buffer instagram=<id>,linkedin=<id>] [--playbook "<rules>"]
   brand list                                list the brands
+${PRODUCT_USAGE}
   learn                                     read what is live and refresh results, for your own accounts and every brand
   (generate, carousel, memo, ingest and refresh-metrics take --brand <slug>; without it they work on your own accounts)
   add-asset <image|video> <https-url>       register a photo or video you made yourself; prints its id
@@ -104,6 +106,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
       language: { type: "string" },
       buffer: { type: "string" },
       playbook: { type: "string" },
+      product: { type: "string" },
+      description: { type: "string" },
+      url: { type: "string" },
+      facts: { type: "string" },
+      allow: { type: "string" },
+      forbid: { type: "string" },
+      rights: { type: "string" },
+      quote: { type: "string" },
+      author: { type: "string" },
+      consent: { type: "boolean" },
+      "rights-ok": { type: "boolean" },
+      caption: { type: "string" },
+      "drive-id": { type: "string" },
     },
   });
   const [command, ...rest] = positionals;
@@ -150,6 +165,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
     if (action !== "set" || !slug) throw new Error('usage: brand set <slug> --name "<name>" [...]  |  brand list');
     return setBrand(store, slug, values);
   }
+
+  if (command === "product") return runProductCommand(store, rest, values);
+
+  const productIdOf = async (): Promise<string | undefined> => {
+    if (!values.product) return undefined;
+    const product = await store.getProduct(values.product);
+    if (!product) throw new Error(`unknown product "${values.product}". Create it: product set ${values.product} --name "<name>"`);
+    return product.id;
+  };
 
   const brandIdOf = async (): Promise<string | undefined> => {
     if (!values.brand) return undefined;
@@ -259,7 +283,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
       const channels = (values.channels ?? (await channelsFor(store, brandId, configuredChannels)).join(",")).split(",").filter(Boolean).map(channelArg);
       if (channels.length === 0) throw new Error("no channels given and none configured");
       const assetIds = (values.assets ?? "").split(",").filter(Boolean);
-      const brief = await engine.createBrief({ idea, assetIds, format: "carousel", ctaKeyword: values.keyword, brandId });
+      const brief = await engine.createBrief({ idea, assetIds, format: "carousel", ctaKeyword: values.keyword, brandId, productId: await productIdOf() });
       const drafts = await engine.createCarousel(brief.id, channels, { slideCount: slidesArg(values.slides), keyword: values.keyword });
       return drafts.map((d) => `${d.channel}\t${d.status}\t${d.id}\t${d.assetIds.length} pages`).join("\n");
     }
@@ -291,7 +315,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
       const channels = (values.channels ?? (await channelsFor(store, brandId, configuredChannels)).join(",")).split(",").filter(Boolean).map(channelArg);
       if (channels.length === 0) throw new Error("no channels given and none configured");
       const assetIds = (values.assets ?? "").split(",").filter(Boolean);
-      const brief = await engine.createBrief({ idea, angle: values.angle, goal: values.goal, assetIds, brandId });
+      const brief = await engine.createBrief({ idea, angle: values.angle, goal: values.goal, assetIds, brandId, productId: await productIdOf() });
       const drafts = await engine.proposeVariants(brief.id, channels);
       return drafts.map((d) => `${d.channel}\t${d.status}\t${d.id}`).join("\n") || "generator returned no variants";
     }

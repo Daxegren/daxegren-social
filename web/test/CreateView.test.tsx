@@ -158,4 +158,21 @@ describe("CreateView", () => {
     render(<CreateView api={api} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("permission denied");
   });
+
+  it("lets you pick a product and sends it with the order", async () => {
+    const user = userEvent.setup();
+    const api = { ...fakeApi(), listProducts: vi.fn(async () => [{ id: "p1", slug: "hypr", name: "HYPR Energidryck" }]) };
+    render(<CreateView api={api} />);
+    await user.selectOptions(await screen.findByLabelText("Produkt"), "p1");
+    await user.type(screen.getByLabelText(/Vad ska inlägget/), "Burken i showrummet");
+    await user.click(screen.getByLabelText("LinkedIn"));
+    await user.click(submit());
+    await waitFor(() => expect(api.requestDrafts).toHaveBeenCalledWith(expect.objectContaining({ productId: "p1" })));
+  });
+
+  it("has no product choice when there are no products", async () => {
+    render(<CreateView api={fakeApi()} />);
+    await screen.findByRole("button", { name: /Beställ utkast/ });
+    expect(screen.queryByLabelText("Produkt")).not.toBeInTheDocument();
+  });
 });

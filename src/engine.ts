@@ -11,6 +11,7 @@ import { DEFAULT_BRAND } from "./carousel/render.js";
 import type { Transcriber } from "./transcribe.js";
 import { AdapterError, NotSupportedError, type ChannelAdapter, type FetchLike, type RemotePost } from "./adapters/types.js";
 import type { BrandBrief, ContentGenerator, GeneratedVariant } from "./generate.js";
+import { checkText, quotableReviews, type ProductBrief } from "./product.js";
 import {
   buildImagePrompt,
   buildVideoPrompt,
@@ -423,7 +424,9 @@ export class ContentEngine {
     ctaKeyword?: string;
     memoId?: string;
     brandId?: string;
+    productId?: string;
   }): Promise<ContentBrief> {
+    if (input.productId && !(await this.store.getProduct(input.productId))) throw new Error(`unknown product ${input.productId}`);
     const brief: ContentBrief = {
       id: crypto.randomUUID(),
       idea: input.idea,
@@ -435,6 +438,7 @@ export class ContentEngine {
       ctaKeyword: input.ctaKeyword,
       memoId: input.memoId,
       brandId: input.brandId,
+      productId: input.productId,
       status: "ready",
       createdAt: this.now().toISOString(),
     };
@@ -451,12 +455,13 @@ export class ContentEngine {
     const [insights, assets] = await Promise.all([this.analyze(channels, brief.brandId), this.store.getAssets(brief.assetIds)]);
     const examples = await this.pickExamples(brief, insights);
 
-    const generated = await this.cfg.generator.generate({ brief, channels, insights, examples, assets, brand: this.briefOf(brand) });
-    return this.saveDrafts(briefId, opts.assetIds ? generated.map((g) => ({ ...g, assetIds: opts.assetIds! })) : generated, insights, brief.brandId);
+    const product = await this.productBriefOf(brief);
+    const generated = await this.cfg.generator.generate({ brief, channels, insights, examples, assets, brand: this.briefOf(brand), product });
+    return this.saveDrafts(briefId, opts.assetIds ? generated.map((g) => ({ ...g, assetIds: opts.assetIds! })) : generated, insights, brief.brandId, product);
   }
 
   /** Stores generated variants as drafts, or schedules them right away for channels in `autoApprove` when they are valid. */
-  private async saveDrafts(briefId: string, generated: GeneratedVariant[], insights: Partial<Record<Channel, ChannelInsights>>, brandId?: string): Promise<PostVariant[]> {
+  private async saveDrafts(briefId: string, generated: GeneratedVariant[], insights: Partial<Record<Channel, ChannelInsights>>, brandId?: string, product?: ProductBrief): Promise<PostVariant[]> {
     const now = this.now();
     const out: PostVariant[] = [];
     for (const g of generated) {
@@ -470,11 +475,14 @@ export class ContentEngine {
         status: "draft",
         attempts: 0,
         brandId,
+        warnings: product ? checkText([g.text, g.checkedText].filter(Boolean).join("\n"), product) : undefined,
         createdAt: now.toISOString(),
       };
       if (this.cfg.autoApprove?.includes(g.channel)) {
         const problems = validateVariant(variant, await this.store.getAssets(variant.assetIds));
-        if (problems.length === 0) {
+        // A draft the product check flagged always waits for a person.
+        if (variant.warnings?.length) variant.lastError = `not auto-approved: ${variant.warnings.join("; ")}`;
+        else if (problems.length === 0) {
           variant.status = "scheduled";
           variant.scheduledAt = suggestTime(insights[g.channel], now).toISOString();
         } else {
@@ -507,9 +515,10 @@ export class ContentEngine {
     const brand = await this.brandOf(brief.brandId);
     const [insights, assets] = await Promise.all([this.analyze(usable, brief.brandId), this.store.getAssets(brief.assetIds)]);
     const examples = await this.pickExamples(brief, insights);
+    const product = await this.productBriefOf(brief);
     const built = await buildCarousel({
       writer,
-      input: { brief, channels: usable, insights, examples, assets, slideCount, keyword: opts.keyword ?? brief.ctaKeyword, brand: this.briefOf(brand) },
+      input: { brief, channels: usable, insights, examples, assets, slideCount, keyword: opts.keyword ?? brief.ctaKeyword, brand: this.briefOf(brand), product },
       brand: this.styleFor(brand),
       fetch: this.cfg.fetch,
     });
@@ -529,8 +538,9 @@ export class ContentEngine {
       text: built.captions.find((c) => c.channel === channel)?.text ?? built.slides[0]!.title,
       assetIds: pageIds,
       rationale,
+      checkedText: built.slides.flatMap((sl) => [sl.title, sl.body, sl.takeaway, ...(sl.items ?? [])]).filter(Boolean).join("\n"),
     }));
-    return this.saveDrafts(briefId, generated, insights, brief.brandId);
+    return this.saveDrafts(briefId, generated, insights, brief.brandId, product);
   }
 
   private async pickExamples(
@@ -933,6 +943,14 @@ export class ContentEngine {
     const a = (await this.adaptersFor(brandId))[channel];
     if (!a) throw new Error(`no adapter configured for ${channel}${brandId ? " on this brand" : ""}`);
     return a;
+  }
+
+  /** The product a brief is about, with the reviews the writer may quote. Throws for a product that does not exist. */
+  private async productBriefOf(brief: ContentBrief): Promise<ProductBrief | undefined> {
+    if (!brief.productId) return undefined;
+    const product = await this.store.getProduct(brief.productId);
+    if (!product) throw new Error(`unknown product ${brief.productId}`);
+    return { product, reviews: quotableReviews(await this.store.listReviews(product.id)) };
   }
 
   /** The brand's profile, or undefined for your own accounts (the default brand). Throws for a brand that does not exist. */

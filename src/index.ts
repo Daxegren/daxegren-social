@@ -4,6 +4,7 @@ export * from "./store.js";
 export * from "./postgres-store.js";
 export * from "./analyze.js";
 export * from "./generate.js";
+export { productSection, checkText, quotableReviews, quotesIn, type ProductBrief } from "./product.js";
 export * from "./media.js";
 export * from "./notify.js";
 export * from "./scheduler.js";

@@ -4,6 +4,7 @@ import { answerText, claudeClient, DEFAULT_CLAUDE_MODEL, FALLBACK_BETA, fallback
 import { CHANNEL_SPECS } from "../channels.js";
 import type { Asset, Channel, ContentBrief, PublishedPost } from "../domain.js";
 import { brandSection, viewableImages, type BrandBrief } from "../generate.js";
+import { productSection, type ProductBrief } from "../product.js";
 import type { Slide } from "./render.js";
 
 export interface CarouselInput {
@@ -21,6 +22,8 @@ export interface CarouselInput {
   trends?: string;
   /** The brand the carousel is for. Absent for your own accounts. */
   brand?: BrandBrief;
+  /** The product the carousel is about, with its approved facts and claims and its real reviews. */
+  product?: ProductBrief;
 }
 
 export interface WrittenCarousel {
@@ -132,6 +135,7 @@ export function buildPrompt(input: CarouselInput): string {
   return [
     `## Brief\nIdea: ${brief.idea}\nAngle: ${brief.angle ?? "-"}\nGoal: ${brief.goal ?? "-"}`,
     brandSection(input.brand),
+    productSection(input.product),
     input.playbook ? `## Playbook (what has been learned about what works)\n${input.playbook}` : "",
     input.trends ? `## Trends right now\n${input.trends}` : "",
     `## Format\nExactly ${input.slideCount} pages. ${input.keyword ? `Closing page keyword: ${input.keyword.toUpperCase()}.` : "No comment keyword: end with a follow or save prompt."}`,

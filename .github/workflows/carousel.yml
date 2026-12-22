@@ -9,6 +9,7 @@ on:
       slides: { description: "Number of pages, 4 to 12", required: false, default: "8" }
       keyword: { description: "Word readers comment on the last page (optional)", required: false }
       brand: { description: "Brand (account) short name, e.g. mittkonto; leave empty for your own accounts", required: false }
+      product: { description: "Product short name (see Create or change a product); the pages are written from its facts and checked against them", required: false }
       assets: { description: "Asset ids of your own photos, comma separated (optional; the first becomes the cover background)", required: false }
 concurrency:
   group: social-worker
@@ -25,7 +26,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       # Inputs go through env vars, never interpolated into the shell command.
-      - run: node dist/worker/main.js carousel "$IDEA" --channels "$CHANNELS" --slides "${SLIDES:-8}" ${KEYWORD:+--keyword "$KEYWORD"} ${ASSETS:+--assets "$ASSETS"} ${BRAND:+--brand "$BRAND"}
+      - run: node dist/worker/main.js carousel "$IDEA" --channels "$CHANNELS" --slides "${SLIDES:-8}" ${KEYWORD:+--keyword "$KEYWORD"} ${ASSETS:+--assets "$ASSETS"} ${BRAND:+--brand "$BRAND"} ${PRODUCT:+--product "$PRODUCT"}
         env:
           IDEA: ${{ inputs.idea }}
           CHANNELS: ${{ inputs.channels }}
@@ -33,6 +34,7 @@ jobs:
           KEYWORD: ${{ inputs.keyword }}
           ASSETS: ${{ inputs.assets }}
           BRAND: ${{ inputs.brand }}
+          PRODUCT: ${{ inputs.product }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}

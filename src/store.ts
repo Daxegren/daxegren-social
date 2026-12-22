@@ -9,6 +9,9 @@ import type {
   Memo,
   MemoStatus,
   PostVariant,
+  Product,
+  ProductAsset,
+  ProductReview,
   PublishedPost,
   VariantStatus,
 } from "./domain.js";
@@ -42,6 +45,17 @@ export interface Store {
   getBrand(idOrSlug: string): Promise<BrandProfile | undefined>;
   listBrands(): Promise<BrandProfile[]>;
 
+  putProduct(product: Product): Promise<void>;
+  /** By id or by slug. */
+  getProduct(idOrSlug: string): Promise<Product | undefined>;
+  /** `brandId`: undefined = all, null = your own accounts, string = that brand. */
+  listProducts(filter?: { brandId?: string | null }): Promise<Product[]>;
+  putProductAsset(asset: ProductAsset): Promise<void>;
+  listProductAssets(productId: string): Promise<ProductAsset[]>;
+  putReview(review: ProductReview): Promise<void>;
+  listReviews(productId: string): Promise<ProductReview[]>;
+  deleteReview(id: string): Promise<void>;
+
   putMemo(memo: Memo): Promise<void>;
   getMemo(id: string): Promise<Memo | undefined>;
   getMemoByDriveFile(driveFileId: string): Promise<Memo | undefined>;
@@ -70,6 +84,9 @@ export class MemoryStore implements Store {
   private mediaJobs = new Map<string, MediaJob>();
   private memos = new Map<string, Memo>();
   private brands = new Map<string, BrandProfile>();
+  private products = new Map<string, Product>();
+  private productAssets = new Map<string, ProductAsset>();
+  private reviews = new Map<string, ProductReview>();
 
   constructor(private readonly opts: { now?: () => Date } = {}) {}
 
@@ -153,6 +170,43 @@ export class MemoryStore implements Store {
 
   async listBrands() {
     return [...this.brands.values()].sort((a, b) => a.slug.localeCompare(b.slug)).map((b) => structuredClone(b));
+  }
+
+  async putProduct(product: Product) {
+    if ([...this.products.values()].some((x) => x.slug === product.slug && x.id !== product.id)) throw new Error(`product slug "${product.slug}" is taken`);
+    this.products.set(product.id, structuredClone(product));
+  }
+
+  async getProduct(idOrSlug: string) {
+    const p = this.products.get(idOrSlug) ?? [...this.products.values()].find((x) => x.slug === idOrSlug);
+    return p ? structuredClone(p) : undefined;
+  }
+
+  async listProducts(filter?: { brandId?: string | null }) {
+    return [...this.products.values()]
+      .filter((p) => filter?.brandId === undefined || (p.brandId ?? null) === filter.brandId)
+      .sort((a, b) => a.slug.localeCompare(b.slug))
+      .map((p) => structuredClone(p));
+  }
+
+  async putProductAsset(asset: ProductAsset) {
+    this.productAssets.set(asset.id, structuredClone(asset));
+  }
+
+  async listProductAssets(productId: string) {
+    return [...this.productAssets.values()].filter((a) => a.productId === productId).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((a) => structuredClone(a));
+  }
+
+  async putReview(review: ProductReview) {
+    this.reviews.set(review.id, structuredClone(review));
+  }
+
+  async listReviews(productId: string) {
+    return [...this.reviews.values()].filter((r) => r.productId === productId).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((r) => structuredClone(r));
+  }
+
+  async deleteReview(id: string) {
+    this.reviews.delete(id);
   }
 
   async putMemo(memo: Memo) {

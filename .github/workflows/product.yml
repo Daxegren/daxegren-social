@@ -1,0 +1,45 @@
+name: Create or change a product
+# A product is what the engine may say about something you sell: facts, approved claims, things never to say, rights notes.
+# Fill in the form under Actions -> "Create or change a product" -> Run workflow. Running it again with the same short name
+# changes only the fields you fill in. Reviews, material and the product check: see docs/PRODUCTS.md (command line).
+on:
+  workflow_dispatch:
+    inputs:
+      slug: { description: "Short name: lower-case letters, digits and hyphens, e.g. hypr-lila", required: true }
+      name: { description: "Name (required when creating)", required: false }
+      brand: { description: "Brand (account) short name; leave empty for your own accounts", required: false }
+      description: { description: "One or two sentences about the product", required: false }
+      url: { description: "Product page, https://...", required: false }
+      facts: { description: "Figures the writer may use, e.g. Koffein=180 mg|Volym=330 ml (separate with |)", required: false }
+      allow: { description: "Approved claims, separated with |, e.g. Vegansk|Sockerfri", required: false }
+      forbid: { description: "Things never to say, separated with |", required: false }
+      rights: { description: "Who owns names, faces and logos on the product, and what you may do with them", required: false }
+concurrency:
+  group: social-worker
+  cancel-in-progress: false
+jobs:
+  product:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      # Inputs go through env vars, never interpolated into the shell command.
+      - run: >
+          node dist/worker/main.js product set "$SLUG"
+          ${NAME:+--name "$NAME"} ${BRAND:+--brand "$BRAND"} ${DESCRIPTION:+--description "$DESCRIPTION"} ${URL:+--url "$URL"}
+          ${FACTS:+--facts "$FACTS"} ${ALLOW:+--allow "$ALLOW"} ${FORBID:+--forbid "$FORBID"} ${RIGHTS:+--rights "$RIGHTS"}
+        env:
+          SLUG: ${{ inputs.slug }}
+          NAME: ${{ inputs.name }}
+          BRAND: ${{ inputs.brand }}
+          DESCRIPTION: ${{ inputs.description }}
+          URL: ${{ inputs.url }}
+          FACTS: ${{ inputs.facts }}
+          ALLOW: ${{ inputs.allow }}
+          FORBID: ${{ inputs.forbid }}
+          RIGHTS: ${{ inputs.rights }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}

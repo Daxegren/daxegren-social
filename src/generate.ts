@@ -3,6 +3,7 @@ import type { ChannelInsights } from "./analyze.js";
 import { answerText, claudeClient, DEFAULT_CLAUDE_MODEL, FALLBACK_BETA, fallbackFor, type ClaudeOptions } from "./claude.js";
 import { CHANNEL_SPECS } from "./channels.js";
 import type { Asset, Channel, ContentBrief, PublishedPost } from "./domain.js";
+import { productSection, type ProductBrief } from "./product.js";
 
 /** What the writer is told about the brand it writes for. */
 export interface BrandBrief {
@@ -38,6 +39,8 @@ export interface GenerationInput {
   assets: Asset[];
   /** The brand the posts are for. Absent for your own accounts. */
   brand?: BrandBrief;
+  /** The product the posts are about, with its approved facts and claims and its real reviews. */
+  product?: ProductBrief;
   /** What the engine has learned about what works (updated by `research`). */
   playbook?: string;
   /** What is trending right now in the owner's field (updated by `research`). */
@@ -51,6 +54,8 @@ export interface GeneratedVariant {
   text: string;
   assetIds: string[];
   rationale?: string;
+  /** Text the product check reads besides `text` (the pages of a carousel). Not stored. */
+  checkedText?: string;
   /** Scene description for an image generator. Set when `wantImagePrompt` was requested. */
   imagePrompt?: string;
 }
@@ -157,6 +162,7 @@ export function buildPrompt(input: GenerationInput, shownAssetIds: Set<string> =
   return [
     `## Brief\nIdea: ${brief.idea}\nAngle: ${brief.angle ?? "-"}\nGoal: ${brief.goal ?? "-"}`,
     brandSection(input.brand),
+    productSection(input.product),
     input.playbook ? `## Playbook (what has been learned about what works)\n${input.playbook}` : "",
     input.trends ? `## Trends right now\n${input.trends}` : "",
     `## Channels and hard limits\n${JSON.stringify(specs)}`,

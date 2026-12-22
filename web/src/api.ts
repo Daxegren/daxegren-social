@@ -11,6 +11,15 @@ export interface BrandSummary {
   channels: Channel[];
 }
 
+/** What the app needs to know about a product: enough to pick it when ordering drafts. */
+export interface ProductSummary {
+  id: string;
+  slug: string;
+  name: string;
+  /** Absent for products of your own accounts. */
+  brandId?: string;
+}
+
 export interface SocialApi {
   /** Extra brands (accounts) next to your own. Absent or empty means only your own accounts. */
   listBrands?(): Promise<BrandSummary[]>;
@@ -43,8 +52,15 @@ export function toVariant(r: Row): PostVariant {
     url: opt(r.url),
     publishedAt: iso(r.published_at),
     brandId: opt(r.brand_id),
+    warnings: r.warnings?.length ? r.warnings : undefined,
     createdAt: new Date(r.created_at).toISOString(),
   };
+}
+
+async function readProducts(client: SupabaseClient): Promise<ProductSummary[]> {
+  const { data, error } = await client.from("social_products").select("id, slug, name, brand_id").order("name");
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((r: Row) => ({ id: r.id, slug: r.slug, name: r.name, brandId: opt(r.brand_id) }));
 }
 
 async function readBrands(client: SupabaseClient): Promise<BrandSummary[]> {
@@ -127,9 +143,11 @@ export function validateUpload(file: { name: string; type: string; size: number 
 
 export interface CreateApi {
   listBrands?(): Promise<BrandSummary[]>;
+  /** Products the drafts can be about. Absent or empty means the form has no product choice. */
+  listProducts?(): Promise<ProductSummary[]>;
   listAssets(limit?: number): Promise<Asset[]>;
   uploadAsset(file: File): Promise<Asset>;
-  requestDrafts(input: { idea: string; angle?: string; goal?: string; channels: Channel[]; assetIds: string[]; format?: "post" | "carousel"; ctaKeyword?: string; brandId?: string }): Promise<void>;
+  requestDrafts(input: { idea: string; angle?: string; goal?: string; channels: Channel[]; assetIds: string[]; format?: "post" | "carousel"; ctaKeyword?: string; brandId?: string; productId?: string }): Promise<void>;
   listRequests(limit?: number): Promise<ContentBrief[]>;
 }
 
@@ -154,6 +172,7 @@ function toBrief(r: Row): ContentBrief {
 export function supabaseCreateApi(client: SupabaseClient): CreateApi {
   return {
     listBrands: () => readBrands(client),
+    listProducts: () => readProducts(client),
     async listAssets(limit = 24) {
       const { data, error } = await client.from("social_assets").select("*").order("created_at", { ascending: false }).limit(limit);
       if (error) throw new Error(error.message);
@@ -185,7 +204,7 @@ export function supabaseCreateApi(client: SupabaseClient): CreateApi {
       return toAsset(data);
     },
 
-    async requestDrafts({ idea, angle, goal, channels, assetIds, format, ctaKeyword, brandId }) {
+    async requestDrafts({ idea, angle, goal, channels, assetIds, format, ctaKeyword, brandId, productId }) {
       const { error } = await client
         .from("social_briefs")
         .insert({
@@ -199,6 +218,7 @@ export function supabaseCreateApi(client: SupabaseClient): CreateApi {
           cta_keyword: format === "carousel" ? ctaKeyword || null : null,
           // Only sent for an extra brand; your own accounts are the default (no brand).
           ...(brandId ? { brand_id: brandId } : {}),
+          ...(productId ? { product_id: productId } : {}),
         });
       if (error) throw new Error(error.message);
     },

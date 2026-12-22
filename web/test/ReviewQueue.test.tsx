@@ -144,4 +144,14 @@ describe("ReviewQueue: failed posts", () => {
     await screen.findByText("Ett utkast");
     expect(screen.queryByRole("button", { name: "Försök igen" })).not.toBeInTheDocument();
   });
+
+  it("shows what the product check found next to the draft, and nothing when it found nothing", async () => {
+    const flagged = variant({ text: "Flaggat", warnings: ["innehåller «ersätter sömn», som är förbjudet för produkten"] });
+    const clean = variant({ text: "Rent" });
+    render(<ReviewQueue api={fakeApi({ draft: [flagged, clean] })} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Kontrollera innan du godkänner");
+    expect(alert).toHaveTextContent("ersätter sömn");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
 });

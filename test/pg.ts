@@ -41,11 +41,12 @@ export async function freshDb() {
     await db.exec(migration("0008_memos.sql"));
     await db.exec(migration("0009_memo_segments.sql"));
     await db.exec(migration("0010_brands.sql"));
+    await db.exec(migration("0011_products.sql"));
     return db;
   })();
   const db = await shared;
   await db.exec(
-    `reset role; truncate storage.objects, storage.buckets, social_media_jobs, social_memos, social_brands, social_admins, social_posts, social_variants, social_briefs, social_assets, auth.users cascade;`,
+    `reset role; truncate storage.objects, storage.buckets, social_media_jobs, social_reviews, social_product_assets, social_memos, social_products, social_brands, social_admins, social_posts, social_variants, social_briefs, social_assets, auth.users cascade;`,
   );
   const sql: SqlClient = { query: async (text, params) => (await db.query(text, params)).rows as never };
   return { db, sql };

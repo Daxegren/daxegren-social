@@ -1,7 +1,7 @@
 import type {
   Asset,
-  BrandProfile,
   AssetKind,
+  BrandProfile,
   BriefStatus,
   Channel,
   ContentBrief,
@@ -11,6 +11,9 @@ import type {
   MemoStatus,
   Metrics,
   PostVariant,
+  Product,
+  ProductAsset,
+  ProductReview,
   PublishedPost,
   VariantStatus,
 } from "./domain.js";
@@ -62,6 +65,7 @@ function toBrief(r: Row): ContentBrief {
     channels: opt(r.channels),
     memoId: opt(r.memo_id),
     brandId: opt(r.brand_id),
+    productId: opt(r.product_id),
     format: r.format === "carousel" || r.format === "reel" ? r.format : undefined,
     ctaKeyword: opt(r.cta_keyword),
     status: r.status,
@@ -83,6 +87,47 @@ function toBrand(r: Row): BrandProfile {
     theme: opt(r.theme),
     language: opt(r.language),
     bufferChannels: (opt(r.buffer_channels) ?? {}) as BrandProfile["bufferChannels"],
+    createdAt: iso(r.created_at)!,
+  };
+}
+
+function toProduct(r: Row): Product {
+  return {
+    id: r.id,
+    slug: r.slug,
+    name: r.name,
+    brandId: opt(r.brand_id),
+    description: opt(r.description),
+    url: opt(r.url),
+    facts: (opt(r.facts) ?? []) as Product["facts"],
+    allowedClaims: r.allowed_claims ?? [],
+    forbiddenClaims: r.forbidden_claims ?? [],
+    rightsNote: opt(r.rights_note),
+    createdAt: iso(r.created_at)!,
+  };
+}
+
+function toProductAsset(r: Row): ProductAsset {
+  return {
+    id: r.id,
+    productId: r.product_id,
+    kind: r.kind,
+    uri: r.uri,
+    driveFileId: opt(r.drive_file_id),
+    caption: opt(r.caption),
+    rightsConfirmed: r.rights_confirmed,
+    createdAt: iso(r.created_at)!,
+  };
+}
+
+function toReview(r: Row): ProductReview {
+  return {
+    id: r.id,
+    productId: r.product_id,
+    quote: r.quote,
+    author: opt(r.author),
+    source: opt(r.source),
+    consent: r.consent,
     createdAt: iso(r.created_at)!,
   };
 }
@@ -122,6 +167,7 @@ function toVariant(r: Row): PostVariant {
     publishedAt: iso(r.published_at),
     claimedAt: iso(r.claimed_at),
     brandId: opt(r.brand_id),
+    warnings: r.warnings?.length ? r.warnings : undefined,
     createdAt: iso(r.created_at)!,
   };
 }
@@ -204,13 +250,13 @@ export class PostgresStore implements Store {
 
   async putBrief(b: ContentBrief) {
     await this.sql.query(
-      `insert into social_briefs (id, idea, angle, goal, source_post_ids, asset_ids, channels, status, error, created_at, format, cta_keyword, memo_id, brand_id)
-       values ($1, $2, $3, $4, $5::uuid[], $6::uuid[], $7::text[], $8, $9, $10, $11, $12, $13::uuid, $14::uuid)
+      `insert into social_briefs (id, idea, angle, goal, source_post_ids, asset_ids, channels, status, error, created_at, format, cta_keyword, memo_id, brand_id, product_id)
+       values ($1, $2, $3, $4, $5::uuid[], $6::uuid[], $7::text[], $8, $9, $10, $11, $12, $13::uuid, $14::uuid, $15::uuid)
        on conflict (id) do update set idea = excluded.idea, angle = excluded.angle, goal = excluded.goal,
          source_post_ids = excluded.source_post_ids, asset_ids = excluded.asset_ids,
          channels = excluded.channels, status = excluded.status, error = excluded.error,
-         format = excluded.format, cta_keyword = excluded.cta_keyword, memo_id = excluded.memo_id, brand_id = excluded.brand_id`,
-      [b.id, b.idea, b.angle ?? null, b.goal ?? null, b.sourcePostIds, b.assetIds, b.channels ?? null, b.status ?? "ready", b.error ?? null, b.createdAt, b.format ?? "post", b.ctaKeyword ?? null, b.memoId ?? null, b.brandId ?? null],
+         format = excluded.format, cta_keyword = excluded.cta_keyword, memo_id = excluded.memo_id, brand_id = excluded.brand_id, product_id = excluded.product_id`,
+      [b.id, b.idea, b.angle ?? null, b.goal ?? null, b.sourcePostIds, b.assetIds, b.channels ?? null, b.status ?? "ready", b.error ?? null, b.createdAt, b.format ?? "post", b.ctaKeyword ?? null, b.memoId ?? null, b.brandId ?? null, b.productId ?? null],
     );
   }
 
@@ -235,15 +281,16 @@ export class PostgresStore implements Store {
   async putVariant(v: PostVariant) {
     await this.sql.query(
       `insert into social_variants (id, brief_id, channel, body, asset_ids, status, rationale, scheduled_at,
-         attempts, last_error, external_id, url, published_at, created_at, brand_id)
-       values ($1, $2, $3, $4, $5::uuid[], $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::uuid)
+         attempts, last_error, external_id, url, published_at, created_at, brand_id, warnings)
+       values ($1, $2, $3, $4, $5::uuid[], $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::uuid, $16::text[])
        on conflict (id) do update set channel = excluded.channel, body = excluded.body,
          asset_ids = excluded.asset_ids, status = excluded.status, rationale = excluded.rationale,
          scheduled_at = excluded.scheduled_at, attempts = excluded.attempts, last_error = excluded.last_error,
-         external_id = excluded.external_id, url = excluded.url, published_at = excluded.published_at`,
+         external_id = excluded.external_id, url = excluded.url, published_at = excluded.published_at,
+         warnings = excluded.warnings`,
       [
         v.id, v.briefId, v.channel, v.text, v.assetIds, v.status, v.rationale ?? null, v.scheduledAt ?? null,
-        v.attempts, v.lastError ?? null, v.externalId ?? null, v.url ?? null, v.publishedAt ?? null, v.createdAt, v.brandId ?? null,
+        v.attempts, v.lastError ?? null, v.externalId ?? null, v.url ?? null, v.publishedAt ?? null, v.createdAt, v.brandId ?? null, v.warnings ?? [],
       ],
     );
   }
@@ -289,6 +336,61 @@ export class PostgresStore implements Store {
 
   async listBrands() {
     return (await this.sql.query<Row>(`select * from social_brands order by slug`)).map(toBrand);
+  }
+
+  async putProduct(p: Product) {
+    await this.sql.query(
+      `insert into social_products (id, slug, name, brand_id, description, url, facts, allowed_claims, forbidden_claims, rights_note, created_at)
+       values ($1, $2, $3, $4::uuid, $5, $6, $7::jsonb, $8::text[], $9::text[], $10, $11)
+       on conflict (id) do update set slug = excluded.slug, name = excluded.name, brand_id = excluded.brand_id, description = excluded.description,
+         url = excluded.url, facts = excluded.facts, allowed_claims = excluded.allowed_claims, forbidden_claims = excluded.forbidden_claims,
+         rights_note = excluded.rights_note`,
+      [p.id, p.slug, p.name, p.brandId ?? null, p.description ?? null, p.url ?? null, JSON.stringify(p.facts), p.allowedClaims, p.forbiddenClaims, p.rightsNote ?? null, p.createdAt],
+    );
+  }
+
+  async getProduct(idOrSlug: string) {
+    const rows = await this.sql.query<Row>(`select * from social_products where slug = $1 or id::text = $1 limit 1`, [idOrSlug]);
+    return rows[0] ? toProduct(rows[0]) : undefined;
+  }
+
+  async listProducts(filter?: { brandId?: string | null }) {
+    const rows = await this.sql.query<Row>(
+      `select * from social_products where ($1::boolean = false or brand_id is not distinct from $2::uuid) order by slug`,
+      [filter?.brandId !== undefined, filter?.brandId ?? null],
+    );
+    return rows.map(toProduct);
+  }
+
+  async putProductAsset(a: ProductAsset) {
+    await this.sql.query(
+      `insert into social_product_assets (id, product_id, kind, uri, drive_file_id, caption, rights_confirmed, created_at)
+       values ($1, $2::uuid, $3, $4, $5, $6, $7, $8)
+       on conflict (id) do update set kind = excluded.kind, uri = excluded.uri, drive_file_id = excluded.drive_file_id,
+         caption = excluded.caption, rights_confirmed = excluded.rights_confirmed`,
+      [a.id, a.productId, a.kind, a.uri, a.driveFileId ?? null, a.caption ?? null, a.rightsConfirmed, a.createdAt],
+    );
+  }
+
+  async listProductAssets(productId: string) {
+    return (await this.sql.query<Row>(`select * from social_product_assets where product_id = $1::uuid order by created_at`, [productId])).map(toProductAsset);
+  }
+
+  async putReview(r: ProductReview) {
+    await this.sql.query(
+      `insert into social_reviews (id, product_id, quote, author, source, consent, created_at)
+       values ($1, $2::uuid, $3, $4, $5, $6, $7)
+       on conflict (id) do update set quote = excluded.quote, author = excluded.author, source = excluded.source, consent = excluded.consent`,
+      [r.id, r.productId, r.quote, r.author ?? null, r.source ?? null, r.consent, r.createdAt],
+    );
+  }
+
+  async listReviews(productId: string) {
+    return (await this.sql.query<Row>(`select * from social_reviews where product_id = $1::uuid order by created_at`, [productId])).map(toReview);
+  }
+
+  async deleteReview(id: string) {
+    await this.sql.query(`delete from social_reviews where id = $1::uuid`, [id]);
   }
 
   async putMemo(m: Memo) {

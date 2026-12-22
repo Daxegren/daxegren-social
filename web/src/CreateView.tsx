@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CHANNELS, type Asset, type BriefStatus, type Channel, type ContentBrief } from "../../src/domain.js";
-import { validateUpload, type BrandSummary, type CreateApi } from "./api";
+import { validateUpload, type BrandSummary, type CreateApi, type ProductSummary } from "./api";
 import { CHANNEL_LABELS, formatWhen } from "./format";
 
 const STATUS_LABEL: Record<BriefStatus, string> = {
@@ -24,6 +24,8 @@ export function CreateView({ api }: { api: CreateApi }) {
   const [format, setFormat] = useState<"post" | "carousel">("post");
   const [brands, setBrands] = useState<BrandSummary[]>([]);
   const [brandId, setBrandId] = useState("");
+  const [products, setProducts] = useState<ProductSummary[]>([]);
+  const [productId, setProductId] = useState("");
   const [keyword, setKeyword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<Notice>();
@@ -47,6 +49,7 @@ export function CreateView({ api }: { api: CreateApi }) {
   useEffect(() => {
     // Brands are optional: without any, the form looks as before and everything is for your own accounts.
     void api.listBrands?.().then(setBrands).catch(() => undefined);
+    void api.listProducts?.().then(setProducts).catch(() => undefined);
   }, [api]);
 
   const toggle = <T,>(set: Set<T>, value: T) => {
@@ -99,6 +102,7 @@ export function CreateView({ api }: { api: CreateApi }) {
         format,
         ctaKeyword: format === "carousel" ? keyword.trim() || undefined : undefined,
         ...(brandId ? { brandId } : {}),
+        ...(productId ? { productId } : {}),
       });
       setIdea("");
       setKeyword("");
@@ -129,6 +133,25 @@ export function CreateView({ api }: { api: CreateApi }) {
       )}
 
       <form onSubmit={submit} className="space-y-6">
+        {products.length > 0 && (
+          <div>
+            <label htmlFor="product" className="text-sm font-medium text-slate-700">
+              Produkt
+            </label>
+            <select id="product" className={input} value={productId} onChange={(e) => setProductId(e.target.value)}>
+              <option value="">Ingen särskild produkt</option>
+              {products
+                .filter((p) => (brandId ? p.brandId === brandId : !p.brandId))
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+            </select>
+            <p className="mt-1 text-xs text-slate-500">Texten skrivs utifrån produktens fakta och riktiga omdömen, och kontrolleras mot dem.</p>
+          </div>
+        )}
+
         <fieldset>
           <legend className="text-sm font-medium text-slate-700">1. Material (valfritt)</legend>
           <p className="mt-1 text-xs text-slate-500">Instagram tar bara JPEG-bilder. Välj JPEG om du ska posta där.</p>
@@ -184,6 +207,7 @@ export function CreateView({ api }: { api: CreateApi }) {
               value={brandId}
               onChange={(e) => {
                 setBrandId(e.target.value);
+                setProductId(""); // products belong to one brand
                 setChannels(new Set()); // each brand publishes to its own channels
               }}
             >

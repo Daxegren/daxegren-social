@@ -76,6 +76,8 @@ export interface ContentBrief {
   memoId?: string;
   /** The brand this idea is for. Absent means the default brand (your own accounts). */
   brandId?: string;
+  /** The product the idea is about. Its facts, approved and forbidden claims and real reviews are given to the writer. */
+  productId?: string;
   /** Absent means `ready` (briefs created directly by the engine). */
   status?: BriefStatus;
   /** Why a request failed. */
@@ -112,6 +114,8 @@ export interface PostVariant {
   claimedAt?: string;
   /** The brand it is published for (copied from its brief). Absent means the default brand. */
   brandId?: string;
+  /** What the product check found in the text. Shown to the reviewer; empty or absent means nothing was found. */
+  warnings?: string[];
   createdAt: string;
 }
 
@@ -194,5 +198,63 @@ export interface BrandProfile {
   language?: string;
   /** Buffer channel id per channel, e.g. `{ "instagram": "abc123" }`. */
   bufferChannels: Partial<Record<Channel, string>>;
+  createdAt: string;
+}
+
+export const PRODUCT_SLUG = /^[a-z0-9][a-z0-9-]{0,40}$/;
+
+export const PRODUCT_ASSET_KINDS = ["photo", "packshot", "video", "unboxing", "logo"] as const;
+export type ProductAssetKind = (typeof PRODUCT_ASSET_KINDS)[number];
+
+export interface ProductFact {
+  label: string;
+  /** Written as it may appear in a post, e.g. `180 mg`. */
+  value: string;
+}
+
+/** A product the engine writes about. The lists below are the only things a post may say about it. */
+export interface Product {
+  id: string;
+  slug: string;
+  name: string;
+  /** Absent means your own accounts. */
+  brandId?: string;
+  description?: string;
+  url?: string;
+  /** The only figures a post may state. */
+  facts: ProductFact[];
+  /** Statements that are approved. */
+  allowedClaims: string[];
+  /** Statements that must never appear. A draft containing one is flagged. */
+  forbiddenClaims: string[];
+  /** Who owns names, faces and logos on the product, and what has been cleared. Read by humans. */
+  rightsNote?: string;
+  createdAt: string;
+}
+
+/** A photo, video or logo of a product. Only a reference: the file lives in Drive or public storage. */
+export interface ProductAsset {
+  id: string;
+  productId: string;
+  kind: ProductAssetKind;
+  /** Public https URL. */
+  uri: string;
+  driveFileId?: string;
+  caption?: string;
+  /** A person or name in the material has agreed to its use. */
+  rightsConfirmed: boolean;
+  createdAt: string;
+}
+
+/** A real customer review, quoted word for word. */
+export interface ProductReview {
+  id: string;
+  productId: string;
+  quote: string;
+  author?: string;
+  /** Where it was written, e.g. a link or `Trustpilot, 2026-11-03`. */
+  source?: string;
+  /** The author has agreed to the quote being used in marketing. Only reviews with consent are given to the writer. */
+  consent: boolean;
   createdAt: string;
 }

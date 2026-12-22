@@ -1,0 +1,33 @@
+name: Check the product in a video
+# Compares frames of a video with the product's packshot or photo and says whether it looks like the real product.
+# Needs ANTHROPIC_API_KEY (one Claude call with images). The clip must be a public https link (a generated clip's link, or Drive/Supabase storage).
+on:
+  workflow_dispatch:
+    inputs:
+      product: { description: "Product short name, e.g. hypr-lila", required: true }
+      clip: { description: "Link to the video, https://...", required: true }
+      reference: { description: "Photo to compare with, https://... (default: the product's packshot or photo)", required: false }
+      frames: { description: "Number of frames to check, 1-10 (default 6)", required: false }
+concurrency:
+  group: social-worker
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm ci
+      - run: npm run build
+      # Inputs go through env vars, never interpolated into the shell command.
+      - run: node dist/worker/main.js product verify "$PRODUCT" "$CLIP" ${REFERENCE:+--reference "$REFERENCE"} ${FRAMES:+--frames "$FRAMES"}
+        env:
+          PRODUCT: ${{ inputs.product }}
+          CLIP: ${{ inputs.clip }}
+          REFERENCE: ${{ inputs.reference }}
+          FRAMES: ${{ inputs.frames }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

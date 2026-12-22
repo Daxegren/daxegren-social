@@ -18,6 +18,7 @@ import { audioMime, MAX_AUDIO_BYTES } from "../transcribe.js";
 import { listBufferChannels } from "../adapters/buffer-channels.js";
 import { parsePosts } from "./importer.js";
 import { migrate } from "./migrate.js";
+import { ClaudeFidelityChecker } from "../fidelity.js";
 import { PRODUCT_USAGE, runProductCommand } from "./product-cli.js";
 
 export const USAGE = `usage: social <command>
@@ -119,6 +120,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
       "rights-ok": { type: "boolean" },
       caption: { type: "string" },
       "drive-id": { type: "string" },
+      reference: { type: "string" },
+      frames: { type: "string" },
     },
   });
   const [command, ...rest] = positionals;
@@ -166,7 +169,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<string> {
     return setBrand(store, slug, values);
   }
 
-  if (command === "product") return runProductCommand(store, rest, values);
+  if (command === "product") {
+    const fidelityChecker = deps.env.ANTHROPIC_API_KEY ? new ClaudeFidelityChecker({ apiKey: deps.env.ANTHROPIC_API_KEY, model: deps.env.CLAUDE_MODEL, fetch: deps.fetch }) : undefined;
+    return runProductCommand(store, rest, values, { checker: fidelityChecker, fetch: deps.fetch });
+  }
 
   const productIdOf = async (): Promise<string | undefined> => {
     if (!values.product) return undefined;

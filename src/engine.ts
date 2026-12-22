@@ -11,6 +11,7 @@ import { DEFAULT_BRAND } from "./carousel/render.js";
 import type { Transcriber } from "./transcribe.js";
 import { AdapterError, NotSupportedError, type ChannelAdapter, type FetchLike, type RemotePost } from "./adapters/types.js";
 import type { BrandBrief, ContentGenerator, GeneratedVariant } from "./generate.js";
+import { downloadClip, fidelityWarnings, verifyClip, type FidelityChecker, type FrameExtractor } from "./fidelity.js";
 import { checkText, quotableReviews, type ProductBrief } from "./product.js";
 import {
   buildImagePrompt,
@@ -77,6 +78,11 @@ export interface EngineConfig {
    */
   autoApprove?: Channel[];
   scheduler?: SchedulerOptions;
+  /**
+   * Checks that the product looks like itself in the videos of a draft about a product (needs a packshot or photo of the product).
+   * It only adds warnings; a check that cannot run says so in a warning instead of blocking the draft.
+   */
+  fidelity?: { extractor: FrameExtractor; checker: FidelityChecker };
   now?: () => Date;
 }
 
@@ -464,6 +470,7 @@ export class ContentEngine {
   private async saveDrafts(briefId: string, generated: GeneratedVariant[], insights: Partial<Record<Channel, ChannelInsights>>, brandId?: string, product?: ProductBrief): Promise<PostVariant[]> {
     const now = this.now();
     const out: PostVariant[] = [];
+    const clipChecks = new Map<string, Promise<string[]>>();
     for (const g of generated) {
       const variant: PostVariant = {
         id: crypto.randomUUID(),
@@ -478,6 +485,7 @@ export class ContentEngine {
         warnings: product ? checkText([g.text, g.checkedText].filter(Boolean).join("\n"), product) : undefined,
         createdAt: now.toISOString(),
       };
+      if (product && this.cfg.fidelity) variant.warnings = [...(variant.warnings ?? []), ...(await this.clipWarnings(g.assetIds, product, clipChecks))];
       if (this.cfg.autoApprove?.includes(g.channel)) {
         const problems = validateVariant(variant, await this.store.getAssets(variant.assetIds));
         // A draft the product check flagged always waits for a person.
@@ -943,6 +951,39 @@ export class ContentEngine {
     const a = (await this.adaptersFor(brandId))[channel];
     if (!a) throw new Error(`no adapter configured for ${channel}${brandId ? " on this brand" : ""}`);
     return a;
+  }
+
+  /** The reference photo of a product for the clip check: a packshot first, then a photo; only material whose rights are confirmed counts. */
+  private async referenceOf(product: ProductBrief): Promise<string | undefined> {
+    const assets = await this.store.listProductAssets(product.product.id);
+    const usable = (kind: string) => assets.find((a) => a.kind === kind && a.rightsConfirmed);
+    return (usable("packshot") ?? usable("photo"))?.uri;
+  }
+
+  /** Warnings from checking that the product looks right in each video of a draft. Each clip is checked once per run. Never throws. */
+  private async clipWarnings(assetIds: string[], product: ProductBrief, cache: Map<string, Promise<string[]>>): Promise<string[]> {
+    const fidelity = this.cfg.fidelity;
+    if (!fidelity || assetIds.length === 0) return [];
+    const out: string[] = [];
+    for (const asset of await this.store.getAssets(assetIds)) {
+      if (asset.kind !== "video") continue;
+      let pending = cache.get(asset.id);
+      if (!pending) {
+        pending = (async () => {
+          try {
+            const reference = await this.referenceOf(product);
+            if (!reference) return ["Videon kunde inte kontrolleras mot burken: produkten har ingen packshot eller bild med bekräftade rättigheter"];
+            const report = await verifyClip(fidelity, { video: await downloadClip(asset.uri, this.cfg.fetch), product, reference: { url: reference } });
+            return fidelityWarnings(report);
+          } catch (err) {
+            return [`Videon kunde inte kontrolleras mot burken: ${err instanceof Error ? err.message : String(err)}`];
+          }
+        })();
+        cache.set(asset.id, pending);
+      }
+      out.push(...(await pending));
+    }
+    return out;
   }
 
   /** The product a brief is about, with the reviews the writer may quote. Throws for a product that does not exist. */

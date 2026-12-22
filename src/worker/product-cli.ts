@@ -1,3 +1,5 @@
+import { readFileSync, statSync } from "node:fs";
+import { downloadClip, FfmpegFrameExtractor, ClaudeFidelityChecker, MAX_VIDEO_BYTES, MAX_FRAMES, verifyClip, type FidelityChecker, type FrameExtractor, type ReferenceImage } from "../fidelity.js";
 import { PRODUCT_ASSET_KINDS, PRODUCT_SLUG, type Product, type ProductAssetKind, type ProductFact } from "../domain.js";
 import { checkText, quotableReviews } from "../product.js";
 import type { Store } from "../store.js";
@@ -17,6 +19,8 @@ export interface ProductFlags {
   consent?: boolean;
   "rights-ok"?: boolean;
   caption?: string;
+  reference?: string;
+  frames?: string;
   "drive-id"?: string;
 }
 
@@ -31,6 +35,8 @@ export const PRODUCT_USAGE = `  product set <slug> --name "<name>"        create
   product review list <slug>                list the reviews (with ids)
   product review remove <id>                delete a review
   product check <slug> "<text>"             run the product check on a text (free)
+  product verify <slug> <clip.mp4|https-url> [--reference <https-url|image file>] [--frames 6]
+                                            check that the product looks like itself in a video (one Claude call; needs ffmpeg)
   (generate and carousel take --product <slug>: the writer is given its facts, claims and real reviews, and every draft is checked)`;
 
 function list(value: string, label: string): string[] {
@@ -56,8 +62,14 @@ function text(value: string | undefined, current: string | undefined, max: numbe
   return value.trim() === "" ? undefined : value.trim();
 }
 
+export interface ProductCommandDeps {
+  extractor?: FrameExtractor;
+  checker?: FidelityChecker;
+  fetch?: typeof fetch;
+}
+
 /** `product ...` commands. Returns what to print. */
-export async function runProductCommand(store: Store, args: string[], flags: ProductFlags): Promise<string> {
+export async function runProductCommand(store: Store, args: string[], flags: ProductFlags, deps: ProductCommandDeps = {}): Promise<string> {
   const [action, a, b, c] = args;
 
   if (action === "list") {
@@ -124,7 +136,51 @@ export async function runProductCommand(store: Store, args: string[], flags: Pro
     return problems.length ? `${problems.length} anmärkning(ar):\n- ${problems.join("\n- ")}` : "inga anmärkningar";
   }
 
+  if (action === "verify") {
+    const p = await requireProduct(store, a);
+    if (!b) throw new Error("usage: product verify <slug> <clip.mp4 or https url> [--reference <https url or image file>] [--frames 6]");
+    const checker = deps.checker;
+    if (!checker) throw new Error("the image check needs ANTHROPIC_API_KEY");
+    const frames = flags.frames === undefined ? undefined : Number(flags.frames);
+    if (frames !== undefined && (!Number.isInteger(frames) || frames < 1 || frames > MAX_FRAMES)) throw new Error(`--frames must be a whole number from 1 to ${MAX_FRAMES}`);
+
+    let reference: ReferenceImage;
+    if (flags.reference) reference = await referenceFrom(flags.reference);
+    else {
+      const assets = await store.listProductAssets(p.id);
+      const found = assets.find((x) => x.kind === "packshot") ?? assets.find((x) => x.kind === "photo");
+      if (!found) throw new Error(`${p.slug} has no packshot or photo to compare with. Add one: product asset ${p.slug} packshot <https-url>  or pass --reference`);
+      if (!found.rightsConfirmed) throw new Error(`the ${found.kind} of ${p.slug} has no confirmed rights; add it again with --rights-ok or pass --reference`);
+      reference = { url: found.uri };
+    }
+    const video = /^https?:\/\//.test(b) ? await downloadClip(b, deps.fetch) : readClip(b);
+    const report = await verifyClip({ extractor: deps.extractor ?? new FfmpegFrameExtractor(), checker }, { video, product: { product: p, reviews: [] }, reference, frames });
+    return [
+      `${{ ok: "OK", review: "GRANSKA", fail: "UNDERKÄND" }[report.verdict]}: ${report.summary}`,
+      ...report.issues.map((i) => `- ${i}`),
+      `(${report.framesChecked} bilder kontrollerade)`,
+    ].join("\n");
+  }
+
   throw new Error(`usage:\n${PRODUCT_USAGE}`);
+}
+
+function readClip(file: string): Uint8Array {
+  let size: number;
+  try {
+    size = statSync(file).size;
+  } catch {
+    throw new Error(`cannot read ${file}`);
+  }
+  if (size > MAX_VIDEO_BYTES) throw new Error(`the clip is larger than ${MAX_VIDEO_BYTES / 1024 / 1024} MB`);
+  return new Uint8Array(readFileSync(file));
+}
+
+async function referenceFrom(value: string): Promise<ReferenceImage> {
+  if (/^https:\/\//.test(value)) return { url: value };
+  const mimeType = /\.png$/i.test(value) ? "image/png" : /\.jpe?g$/i.test(value) ? "image/jpeg" : undefined;
+  if (!mimeType) throw new Error("--reference must be an https URL or a JPEG/PNG file");
+  return { bytes: readClip(value), mimeType };
 }
 
 async function requireProduct(store: Store, slug: string | undefined): Promise<Product> {

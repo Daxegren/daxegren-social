@@ -1,3 +1,4 @@
+import { ClaudeFidelityChecker, FfmpegFrameExtractor } from "../fidelity.js";
 import { GeminiImageGenerator } from "../adapters/gemini-image.js";
 import { BufferAdapter } from "../adapters/buffer.js";
 import { GoogleDriveSource } from "../adapters/google-drive.js";
@@ -151,6 +152,7 @@ export function buildEngine(env: Env, store: Store, opts: { fetch?: FetchLike; n
         : undefined,
       carouselWriter: env.ANTHROPIC_API_KEY ? new ClaudeCarouselWriter({ apiKey: env.ANTHROPIC_API_KEY, model: env.CLAUDE_MODEL, fetch: opts.fetch }) : undefined,
       brand: brandFromEnv(env),
+      fidelity: env.ANTHROPIC_API_KEY && env.PRODUCT_CLIP_CHECK !== "false" ? { extractor: new FfmpegFrameExtractor(), checker: new ClaudeFidelityChecker({ apiKey: env.ANTHROPIC_API_KEY, model: env.CLAUDE_MODEL, fetch: opts.fetch }) } : undefined,
       autoApprove,
       now: opts.now,
       sleep: opts.sleep,

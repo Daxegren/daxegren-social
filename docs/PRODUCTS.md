@@ -27,6 +27,21 @@ Ett utkast med anmärkningar **auto-godkänns aldrig**, även om kanalen står i
 
 Kontrollen är ett skyddsnät, inte ett juridiskt godkännande. Den ersätter inte din egen läsning.
 
+## Bildkontroll: ser burken ut som burken?
+
+Generativa videomodeller ändrar ofta etiketten, färgerna eller texten på en produkt. Bildkontrollen jämför bilder ur en video med produktens packshot eller foto:
+
+1. ffmpeg tar sex bilder jämnt fördelade över klippet.
+2. En oberoende granskare (Claude med syn, inte samma som skrev texten) bedömer varje bild som `exact`, `minor`, `wrong` eller `absent` mot referensfotot, och läser texten som står på burken.
+3. Utfallet avgörs i koden, inte av modellen: **UNDERKÄND** om någon bild visar en annan burk, **GRANSKA** vid små avvikelser, att burken saknas eller att en bild inte kunde bedömas, annars **OK**. Texten som läses på burken går dessutom genom produktkontrollen ovan (siffror och påståenden som inte finns i produktens uppgifter flaggas).
+
+Kontrollen körs på två sätt:
+
+- **Själv:** Actions → *Check the product in a video* (produkt, länk till klippet, valfritt referensfoto), eller `product verify hypr-lila klipp.mp4`.
+- **Automatiskt:** när ett utkast om en produkt har en video bifogad kontrolleras den mot produktens packshot eller foto (bara material med bekräftade rättigheter, `--rights-ok`). Anmärkningar hamnar som gula varningar på kortet och utkastet auto-godkänns aldrig. Kan kontrollen inte köras (saknad referensbild, nätverksfel) står det i en varning. Utkastet blockeras aldrig. Stäng av med `PRODUCT_CLIP_CHECK=false`.
+
+Varje kontroll kostar ett Claude-anrop med bilder. Det är ett skyddsnät mot uppenbart fel, inte ett bevis: liten text på en burk kan bli fel utan att granskaren ser det. Titta alltid själv innan du publicerar.
+
 ## Så gör du
 
 Från mobilen: Actions → **Create or change a product**. Sedan **Generate drafts** eller **Carousel** med fältet *product*. I beställningsformuläret i appen finns ett val *Produkt*.
